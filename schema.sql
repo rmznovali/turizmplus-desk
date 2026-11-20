@@ -1120,7 +1120,7 @@ VALUES
     ('app.lang', '"en-US"'::jsonb),
     ('app.root_url', '"http://localhost:9000"'::jsonb),
     ('app.logo_url', '""'::jsonb),
-    ('app.site_name', '"libredesk"'::jsonb),
+    ('app.site_name', '"TurizmPlus Desk"'::jsonb),
     ('app.favicon_url', '"http://localhost:9000/favicon.ico"'::jsonb),
     ('app.max_file_upload_size', '20'::jsonb),
     ('app.allowed_file_upload_extensions', '["*"]'::jsonb),
@@ -1198,7 +1198,7 @@ VALUES('email_notification'::template_type, '
 
 <div>
     Best regards,<br>
-    Libredesk
+    TurizmPlus Desk
 </div>
 
 ', false, 'Conversation assigned', 'New conversation assigned to you', true);
@@ -1225,7 +1225,7 @@ VALUES('email_notification'::template_type, '
 
 <div>
     Best regards,<br>
-    Libredesk
+    TurizmPlus Desk
 </div>
 
 ', false, 'New reply from contact', 'New reply on conversation #{{ .Conversation.ReferenceNumber }}', true);
@@ -1252,7 +1252,7 @@ VALUES('email_notification'::template_type, '
 
 <div>
     Best regards,<br>
-    Libredesk
+    TurizmPlus Desk
 </div>
 
 ', false, 'New reply on participating conversation', 'New reply on conversation #{{ .Conversation.ReferenceNumber }}', true);
@@ -1279,7 +1279,7 @@ VALUES('email_notification'::template_type, '
 
 <div>
     Best regards,<br>
-    Libredesk
+    TurizmPlus Desk
 </div>
 
 ', false, 'Conversation reopened', 'Conversation #{{ .Conversation.ReferenceNumber }} reopened', true);
@@ -1307,7 +1307,7 @@ VALUES (
 
 <p>
   Best regards,<br>
-  Libredesk
+  TurizmPlus Desk
 </p>
 
 ',
@@ -1340,7 +1340,7 @@ VALUES (
 
 <p>
   Best regards,<br>
-  Libredesk
+  TurizmPlus Desk
 </p>
 
 ',

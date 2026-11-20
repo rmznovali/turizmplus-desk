@@ -1,0 +1,10 @@
+# Follow-ups
+
+Open items from the rename to TurizmPlus Desk (2026-11-21).
+
+- **Turkish translation:** there is no `i18n/tr-TR.json` yet. Staff see English.
+- **Push contact email:** `internal/notification/push.go` still sends `support@libredesk.io` as the web-push contact. Set it to a TurizmPlus address.
+- **Update checker:** `cmd/updates.go` checks `updates.libredesk.io`, so admins see upstream Libredesk releases. Keep (it tells us when to pull upstream) or turn off.
+- **Internal names kept on purpose:** the Go module path, the `libredesk` binary, `LIBREDESK_*` env vars, `X-Libredesk-*` headers, `window.Libredesk` widget API, cookie and Redis key names. Guests and staff never see them, and keeping them makes `git merge upstream/main` cheap.
+- **Help links:** admin help links still point to docs.libredesk.io. They are still correct docs.
+- **Missing vs TourX Chats:** no Instagram, one company per install, no AI tools for villa search, prices or offers yet.

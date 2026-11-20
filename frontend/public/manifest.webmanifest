@@ -1,6 +1,6 @@
 {
-  "name": "libredesk",
-  "short_name": "libredesk",
+  "name": "TurizmPlus Desk",
+  "short_name": "TurizmPlus Desk",
   "description": "Customer support desk",
   "start_url": "/inboxes/assigned",
   "scope": "/",

@@ -1,25 +1,16 @@
-<a href="https://zerodha.tech"><img src="https://zerodha.tech/static/images/github-badge.svg" align="right" alt="Zerodha Tech Badge" /></a>
+<img src="frontend/public/images/logo.png" alt="TurizmPlus Desk" width="250">
 
-<br>
-<picture>
-  <source
-    media="(prefers-color-scheme: dark)"
-    srcset="https://s3.ap-south-1.amazonaws.com/libredesk.io/libredesk_white.png?v=2">
-  <source
-    media="(prefers-color-scheme: light)"
-    srcset="https://s3.ap-south-1.amazonaws.com/libredesk.io/libredesk_black.png?v=3">
-  <img
-    alt="LibreDesk"
-    src="https://s3.ap-south-1.amazonaws.com/libredesk.io/libredesk_white.png?v=4"
-    width="250">
-</picture>
+# TurizmPlus Desk
 
-<br> Open source, self-hosted customer support software for email, live chat, and WhatsApp. Distributed as a single binary.
+Self-hosted customer support for email, live chat, and WhatsApp, made for TurizmPlus travel agencies.
 
-![image](https://libredesk.io/hero-dark.png?v=1)
+## Where this comes from
 
+TurizmPlus Desk is a modified version of [Libredesk](https://github.com/abhinavxd/libredesk) by Abhinav Raut and contributors. TurizmPlus started changing it on 21 November 2026; see the git history of [rmznovali/turizmplus-desk](https://github.com/rmznovali/turizmplus-desk) for every change.
 
-Visit [libredesk.io](https://libredesk.io) for more info. Check out the [**live demo**](https://demo.libredesk.io/).
+It is licensed, like Libredesk, under the [GNU Affero General Public License v3](LICENSE). If you use TurizmPlus Desk over a network, you can get its full source code at https://github.com/rmznovali/turizmplus-desk.
+
+Upstream docs still apply: [docs.libredesk.io](https://docs.libredesk.io).
 
 ## Features
 

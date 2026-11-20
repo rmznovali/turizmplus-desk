@@ -9,7 +9,7 @@
       <CardContent class="p-6 space-y-5">
         <div class="space-y-1 text-center">
           <CardTitle class="ui-display-heading">
-            {{ appSettingsStore.public_config?.['app.site_name'] || 'libredesk' }}
+            {{ appSettingsStore.public_config?.['app.site_name'] || 'TurizmPlus Desk' }}
           </CardTitle>
           <p class="text-sm text-muted-foreground">{{ t('auth.signIn') }}</p>
         </div>

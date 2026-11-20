@@ -18,7 +18,7 @@ export const DEFAULT_OUTGOING_TEMPLATE_BODY = `<!doctype html>
     <div class="email-card" style="max-width: 525px; margin: 0 auto; padding: 32px; background-color: #fff; border-radius: 5px; overflow-wrap: anywhere;">
       {{/* Optional logo. Replace the image URL and alt text, or remove this div. */}}
       <div style="margin-bottom: 28px;">
-        <img src="https://libredesk.io/logo.png" alt="libredesk" width="150" style="display: block; width: 150px; max-width: 100%; height: auto; border: 0;">
+        <img src="https://turizmplus.com/brand/turizmplus-logo.png" alt="TurizmPlus Desk" width="150" style="display: block; width: 150px; max-width: 100%; height: auto; border: 0;">
       </div>
 
       {{/* Uses the recipient's first name when available, otherwise displays Hi. */}}
@@ -56,7 +56,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
 
 <div>
     Best regards,<br>
-    Libredesk
+    TurizmPlus Desk
 </div>`,
   'New reply from contact': `<p>Hi {{ .Recipient.FirstName }},</p>
 
@@ -77,7 +77,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
 
 <div>
     Best regards,<br>
-    Libredesk
+    TurizmPlus Desk
 </div>`,
   'New reply on participating conversation': `<p>Hi {{ .Recipient.FirstName }},</p>
 
@@ -98,7 +98,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
 
 <div>
     Best regards,<br>
-    Libredesk
+    TurizmPlus Desk
 </div>`,
   'Conversation reopened': `<p>Hi {{ .Recipient.FirstName }},</p>
 
@@ -119,7 +119,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
 
 <div>
     Best regards,<br>
-    Libredesk
+    TurizmPlus Desk
 </div>`,
   'SLA breach warning': `<p>Hi {{ .Recipient.FirstName }},</p>
 
@@ -138,7 +138,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
 
 <p>
   Best regards,<br>
-  Libredesk
+  TurizmPlus Desk
 </p>`,
   'SLA breached': `<p>Hi {{ .Recipient.FirstName }},</p>
 
@@ -157,7 +157,7 @@ export const BUILT_IN_TEMPLATE_BODIES = {
 
 <p>
   Best regards,<br>
-  Libredesk
+  TurizmPlus Desk
 </p>`,
   'Mentioned in conversation': `<p>Hi {{ .Recipient.FirstName }},</p>
 
