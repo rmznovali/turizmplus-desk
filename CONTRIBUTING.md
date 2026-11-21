@@ -25,3 +25,10 @@ Before opening a pull request, please follow these guidelines:
 2. Keep PRs small and focused on a single concern. Smaller PRs are easier to review and test thoroughly. Bundling multiple features into one PR is strongly discouraged.
 
 Thanks for helping keep libredesk focused and maintainable.
+
+## Fork rules (TurizmPlus Desk)
+
+Database migrations run in semver order after the last recorded one, so a fork migration must never take a name upstream will use later.
+
+* Building on an upstream pre-release such as `v2.10.0-rc.3`: name the migration `v2.10.0-rc.3.tp.1`, then `.tp.2`, and so on.
+* Building on an upstream release `vX.Y.Z`: use `vX.Y.(Z+1)-tp.N`.
