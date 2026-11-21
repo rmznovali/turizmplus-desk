@@ -17,8 +17,11 @@ import (
 	instagramChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/instagram"
 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
 	"github.com/abhinavxd/libredesk/internal/instagram"
+	"github.com/abhinavxd/libredesk/internal/streamqueue"
 	umodels "github.com/abhinavxd/libredesk/internal/user/models"
+	"github.com/valyala/fasthttp"
 	"github.com/volatiletech/null/v9"
+	"github.com/zerodha/fastglue"
 )
 
 const (
@@ -421,6 +424,11 @@ func fetchInstagramMedia(ctx context.Context, app *App, media []instagram.Parsed
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			if attempt >= instagramMediaMaxAttempts && streamqueue.IsLastAttempt(ctx) {
+				// Never lose a guest message: the queue dead-letters after this delivery, so store the placeholder.
+				app.lo.Warn("instagram media still failing on the last queue attempt, inserting placeholder", "kind", m.Kind, "error", err)
+				break
+			}
 			if attempt >= instagramMediaMaxAttempts {
 				app.lo.Warn("error downloading instagram media, will retry job", "kind", m.Kind, "attempts", attempt, "error", err)
 				return nil, err
@@ -508,4 +516,70 @@ func instagramMessageContent(app *App, ev instagram.ParsedEvent, results []insta
 		return instagramUnsupportedPreview
 	}
 	return strings.Join(lines, "\n")
+}
+
+func handleInstagramWebhookVerify(r *fastglue.Request) error {
+	app := r.Context.(*App)
+
+	mode := string(r.RequestCtx.QueryArgs().Peek("hub.mode"))
+	token := string(r.RequestCtx.QueryArgs().Peek("hub.verify_token"))
+	challenge := string(r.RequestCtx.QueryArgs().Peek("hub.challenge"))
+
+	if mode != "subscribe" {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "invalid hub.mode", nil, envelope.InputError)
+	}
+	settings, err := loadInstagramSettings(app)
+	if err != nil {
+		app.lo.Error("error loading instagram settings for webhook verification", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "error loading settings", nil, envelope.GeneralError)
+	}
+	if settings.WebhookVerifyToken == "" || token != settings.WebhookVerifyToken {
+		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "verify token mismatch", nil, envelope.PermissionError)
+	}
+
+	r.RequestCtx.SetStatusCode(fasthttp.StatusOK)
+	r.RequestCtx.SetBodyString(challenge)
+	return nil
+}
+
+func handleInstagramWebhookEvent(r *fastglue.Request) error {
+	app := r.Context.(*App)
+
+	body := append([]byte(nil), r.RequestCtx.PostBody()...)
+
+	settings, err := loadInstagramSettings(app)
+	if err != nil {
+		app.lo.Error("error loading instagram settings for webhook event", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "error loading settings", nil, envelope.GeneralError)
+	}
+	if settings.AppSecret == "" {
+		app.lo.Error("instagram webhook rejected: app secret not configured")
+		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "webhook app secret not configured", nil, envelope.PermissionError)
+	}
+	signature := string(r.RequestCtx.Request.Header.Peek("X-Hub-Signature-256"))
+	if !instagram.VerifySignature(body, signature, settings.AppSecret) {
+		app.lo.Warn("instagram webhook signature verification failed")
+		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "invalid signature", nil, envelope.PermissionError)
+	}
+
+	ingester := app.igIngester()
+	if ingester == nil {
+		// A webhook can arrive before the first inbox save has started the pipeline.
+		if err := ensureInstagramIngester(app); err != nil {
+			app.lo.Error("error starting instagram ingester on demand", "error", err)
+			return r.SendErrorEnvelope(fasthttp.StatusServiceUnavailable, "instagram ingester unavailable", nil, envelope.GeneralError)
+		}
+		ingester = app.igIngester()
+	}
+	if ingester == nil {
+		// No enabled Instagram inbox: retrying cannot help, so acknowledge and drop.
+		app.lo.Warn("dropping instagram webhook: no enabled instagram inbox")
+		return r.SendEnvelope(map[string]string{"status": "ok"})
+	}
+	if err := ingester.Enqueue(body); err != nil {
+		app.lo.Error("error enqueuing instagram webhook to durable stream, asking meta to retry", "error", err)
+		return r.SendErrorEnvelope(fasthttp.StatusServiceUnavailable, "busy, retry shortly", nil, envelope.GeneralError)
+	}
+
+	return r.SendEnvelope(map[string]string{"status": "ok"})
 }

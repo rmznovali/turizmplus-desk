@@ -150,6 +150,9 @@ type App struct {
 	instagramClient    *instagramapi.Client
 	whatsappIngester   atomic.Pointer[WhatsAppIngester]
 	whatsappIngesterMu sync.Mutex
+
+	instagramIngester   atomic.Pointer[InstagramIngester]
+	instagramIngesterMu sync.Mutex
 	// Inbox IDs whose provider credentials were recently rejected, keyed to the last error time.
 	inboxAuthErrors sync.Map
 	wsHub           *ws.Hub
@@ -381,6 +384,9 @@ func main() {
 	if err := ensureWhatsAppIngester(app); err != nil {
 		app.lo.Error("error starting whatsapp ingester, inbound whatsapp messages will not be processed", "error", err)
 	}
+	if err := ensureInstagramIngester(app); err != nil {
+		app.lo.Error("error starting instagram ingester, inbound instagram messages will not be processed", "error", err)
+	}
 
 	startInboxes(ctx, inbox, conversation, user, conversation.SignAvatarURL, waClient, igClient, conversation, makeInboxAuthStatusHook(app))
 
@@ -438,6 +444,10 @@ func main() {
 	cancelShutdown()
 	if ing := app.ingester(); ing != nil {
 		lo.Info("shutting down whatsapp ingester")
+		ing.Close()
+	}
+	if ing := app.igIngester(); ing != nil {
+		lo.Info("shutting down instagram ingester")
 		ing.Close()
 	}
 	lo.Info("shutting down AI agent")

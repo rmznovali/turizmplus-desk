@@ -409,6 +409,10 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.GET("/webhooks/whatsapp/{inbox_id}", rateLimit(handleWhatsAppWebhookVerify, "public"))
 	g.POST("/webhooks/whatsapp/{inbox_id}", handleWhatsAppWebhookEvent)
 
+	// Instagram.
+	g.GET("/webhooks/instagram", rateLimit(handleInstagramWebhookVerify, "public"))
+	g.POST("/webhooks/instagram", handleInstagramWebhookEvent)
+
 	g.GET("/api/v1/whatsapp/contacts/{contact_id}/open-conversation", perm(handleGetWhatsAppOpenConversation, "conversations:read"))
 
 	// WhatsApp templates.

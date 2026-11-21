@@ -34,6 +34,19 @@ const (
 // Handler processes one entry. A non-nil error leaves the entry pending for retry, nil acknowledges it.
 type Handler func(ctx context.Context, payload []byte) error
 
+type lastAttemptKey struct{}
+
+// IsLastAttempt reports whether this delivery is the final one before the entry is dead-lettered, so a handler can store a degraded result instead of failing.
+func IsLastAttempt(ctx context.Context) bool {
+	v, _ := ctx.Value(lastAttemptKey{}).(bool)
+	return v
+}
+
+// WithLastAttempt marks ctx as the final delivery of an entry.
+func WithLastAttempt(ctx context.Context) context.Context {
+	return context.WithValue(ctx, lastAttemptKey{}, true)
+}
+
 // Opts configures a Queue. Redis, Stream, Group, Handler and Logger are required.
 type Opts struct {
 	Redis        *redis.Client
@@ -163,7 +176,7 @@ func (q *Queue) worker(consumer string) {
 				if q.ctx.Err() != nil {
 					return
 				}
-				q.process(consumer, msg)
+				q.process(consumer, msg, 1)
 			}
 		}
 	}
@@ -200,11 +213,13 @@ func (q *Queue) reclaimOnce() {
 	}
 
 	var retry, dead []string
+	attempts := make(map[string]int, len(pending))
 	for _, p := range pending {
 		if int(p.RetryCount) >= q.maxAttempts {
 			dead = append(dead, p.ID)
 		} else {
 			retry = append(retry, p.ID)
+			attempts[p.ID] = int(p.RetryCount) + 1 // the claim below is delivery number RetryCount+1
 		}
 	}
 
@@ -232,7 +247,7 @@ func (q *Queue) reclaimOnce() {
 		if q.ctx.Err() != nil {
 			return
 		}
-		q.process(q.consumer+":reclaim", msg)
+		q.process(q.consumer+":reclaim", msg, attempts[msg.ID])
 	}
 }
 
@@ -269,9 +284,13 @@ func (q *Queue) deadLetter(ids []string) {
 	}
 }
 
-func (q *Queue) process(consumer string, msg redis.XMessage) {
+func (q *Queue) process(consumer string, msg redis.XMessage, attempt int) {
 	payload, _ := msg.Values[payloadField].(string)
-	if err := q.invoke([]byte(payload)); err != nil {
+	ctx := q.ctx
+	if attempt >= q.maxAttempts {
+		ctx = WithLastAttempt(ctx)
+	}
+	if err := q.invoke(ctx, []byte(payload)); err != nil {
 		q.lo.Warn("stream handler failed, entry left pending for retry", "stream", q.stream, "consumer", consumer, "id", msg.ID, "error", err)
 		return
 	}
@@ -285,14 +304,14 @@ func (q *Queue) process(consumer string, msg redis.XMessage) {
 	q.rd.XDel(ackCtx, q.stream, msg.ID)
 }
 
-func (q *Queue) invoke(payload []byte) (err error) {
+func (q *Queue) invoke(ctx context.Context, payload []byte) (err error) {
 	defer func() {
 		if rec := recover(); rec != nil {
 			q.lo.Error("stream handler panicked", "stream", q.stream, "panic", rec, "stack", string(debug.Stack()))
 			err = fmt.Errorf("streamqueue: handler panic: %v", rec)
 		}
 	}()
-	return q.handler(q.ctx, payload)
+	return q.handler(ctx, payload)
 }
 
 func (q *Queue) sleep(d time.Duration) {

@@ -67,7 +67,7 @@ func TestQueueRetriesPendingUntilSuccess(t *testing.T) {
 	}
 
 	msg := readOne(t, q, "w0")
-	q.process("w0", msg)
+	q.process("w0", msg, 1)
 	if pendingCount(t, q) != 1 {
 		t.Fatalf("entry should stay pending after a failed handler")
 	}
@@ -103,7 +103,7 @@ func TestQueueDeadLettersAfterMaxAttempts(t *testing.T) {
 	}
 
 	msg := readOne(t, q, "w0")
-	q.process("w0", msg)
+	q.process("w0", msg, 1)
 
 	for range 4 {
 		time.Sleep(25 * time.Millisecond)
@@ -228,7 +228,7 @@ func TestHandlerPanicIsContained(t *testing.T) {
 		t.Fatalf("enqueue: %v", err)
 	}
 	msg := readOne(t, q, "worker")
-	q.process("worker", msg)
+	q.process("worker", msg, 1)
 
 	if got := pendingCount(t, q); got != 1 {
 		t.Fatalf("expected the entry to stay pending, got %d", got)
@@ -312,5 +312,35 @@ func TestCloseDuringStartupWaitsForWorkers(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("Run never returned after Close")
 		}
+	}
+}
+
+func TestIsLastAttemptOnlyOnFinalDelivery(t *testing.T) {
+	mr := miniredis.RunT(t)
+	var mu sync.Mutex
+	var flags []bool
+	q := testQueue(t, mr, Opts{
+		Workers:      1,
+		MaxAttempts:  3,
+		ClaimMinIdle: 10 * time.Millisecond,
+		Handler: func(ctx context.Context, _ []byte) error {
+			mu.Lock()
+			flags = append(flags, IsLastAttempt(ctx))
+			mu.Unlock()
+			return errors.New("always fails")
+		},
+	})
+	if err := q.Enqueue(context.Background(), []byte("x")); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+	q.process("w0", readOne(t, q, "w0"), 1)
+	for range 6 {
+		time.Sleep(25 * time.Millisecond)
+		q.reclaimOnce()
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(flags) != 3 || flags[0] || flags[1] || !flags[2] {
+		t.Fatalf("flags = %v, want [false false true]", flags)
 	}
 }

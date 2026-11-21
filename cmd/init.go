@@ -885,6 +885,9 @@ func reloadInbox(app *App, id int) error {
 	if err := ensureWhatsAppIngester(app); err != nil {
 		app.lo.Error("error starting whatsapp ingester after an inbox change", "id", id, "error", err)
 	}
+	if err := ensureInstagramIngester(app); err != nil {
+		app.lo.Error("error starting instagram ingester after an inbox change", "id", id, "error", err)
+	}
 	return app.inbox.ReloadInbox(app.ctx, id, makeInboxInitializer(app.inbox, app.conversation.SignAvatarURL, app.whatsappClient, app.instagramClient, app.conversation, makeInboxAuthStatusHook(app)))
 }
 
