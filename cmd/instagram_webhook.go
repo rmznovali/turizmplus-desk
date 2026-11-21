@@ -583,3 +583,20 @@ func handleInstagramWebhookEvent(r *fastglue.Request) error {
 
 	return r.SendEnvelope(map[string]string{"status": "ok"})
 }
+
+// markInstagramSeen tells Instagram the agent has read the guest's messages. Best effort: it logs and swallows failures.
+func markInstagramSeen(app *App, inboxID int, igsid string) {
+	if app.instagramClient == nil || igsid == "" {
+		return
+	}
+	cfg, err := instagramConfigForInbox(app, inboxID)
+	if err != nil {
+		app.lo.Error("error fetching inbox config for instagram seen", "inbox_id", inboxID, "error", err)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), instagramChannel.MetaCallTimeout)
+	defer cancel()
+	if err := app.instagramClient.MarkSeen(ctx, cfg.Account(), igsid); err != nil {
+		app.lo.Warn("error marking instagram conversation seen", "inbox_id", inboxID, "error", err)
+	}
+}

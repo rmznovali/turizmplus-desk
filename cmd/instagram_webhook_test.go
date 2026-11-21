@@ -517,3 +517,18 @@ func TestInstagramEchoRechecksAfterSendCompletes(t *testing.T) {
 		t.Fatalf("outgoing rows = %d, want 1", n)
 	}
 }
+
+func TestMarkInstagramSeenCallsMeta(t *testing.T) {
+	app, db, _, fake := newInstagramTestApp(t)
+	inboxID := seedIngestInstagramInbox(t, db, igAccount, true)
+	markInstagramSeen(app, inboxID, "IGSID1")
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.sent) != 1 {
+		t.Fatalf("got %d calls", len(fake.sent))
+	}
+	got, _ := json.Marshal(fake.sent[0])
+	if string(got) != `{"recipient":{"id":"IGSID1"},"sender_action":"mark_seen"}` {
+		t.Fatalf("body %s", got)
+	}
+}

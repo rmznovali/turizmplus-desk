@@ -16,6 +16,7 @@ import (
 	cmodels "github.com/abhinavxd/libredesk/internal/conversation/models"
 	"github.com/abhinavxd/libredesk/internal/countries"
 	"github.com/abhinavxd/libredesk/internal/envelope"
+	instagramChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/instagram"
 	whatsappChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/whatsapp"
 	"github.com/abhinavxd/libredesk/internal/stringutil"
 	umodels "github.com/abhinavxd/libredesk/internal/user/models"
@@ -470,11 +471,17 @@ func handleUpdateConversationAssigneeLastSeen(r *fastglue.Request) error {
 	var (
 		readInboxID  int
 		readSourceID string
+		readIGSID    string
 	)
 	if conv.InboxChannel == whatsappChannel.ChannelWhatsApp {
 		readInboxID, readSourceID, err = app.conversation.WhatsAppReadReceiptTarget(uuid, auser.ID, req.MessageUUID)
 		if err != nil {
 			app.lo.Error("error resolving whatsapp read receipt target", "conversation_uuid", uuid, "error", err)
+		}
+	} else if conv.InboxChannel == instagramChannel.ChannelInstagram {
+		readInboxID, readIGSID, err = app.conversation.InstagramSeenTarget(uuid, auser.ID, req.MessageUUID)
+		if err != nil {
+			app.lo.Error("error resolving instagram seen target", "conversation_uuid", uuid, "error", err)
 		}
 	}
 
@@ -485,6 +492,9 @@ func handleUpdateConversationAssigneeLastSeen(r *fastglue.Request) error {
 
 	if readSourceID != "" {
 		go markWhatsAppMessageRead(app, readInboxID, readSourceID)
+	}
+	if readIGSID != "" {
+		go markInstagramSeen(app, readInboxID, readIGSID)
 	}
 	state := map[string]any{"conversation_uuid": uuid, "last_seen_at": read.LastSeenAt, "read_version": read.ReadVersion}
 	app.conversation.BroadcastConversationRead(auser.ID, state)

@@ -234,7 +234,7 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
 	// Send message
 	err = inb.Send(outbound)
 	if err != nil && err != livechat.ErrClientNotConnected {
-		if inb.Channel() == inbox.ChannelWhatsApp {
+		if inb.Channel() == inbox.ChannelWhatsApp || inb.Channel() == inbox.ChannelInstagram {
 			m.RecordWhatsAppSendFailure(message.UUID, err.Error())
 		}
 		handleError(err, "error sending message")
@@ -338,7 +338,7 @@ func (m *Manager) RenderMessageInTemplate(channel string, message *models.Messag
 			m.lo.Error("could not render email content using template", "id", message.ID, "error", err)
 			return fmt.Errorf("could not render email content using template: %w", err)
 		}
-	case inbox.ChannelLiveChat, inbox.ChannelWhatsApp:
+	case inbox.ChannelLiveChat, inbox.ChannelWhatsApp, inbox.ChannelInstagram:
 		m.RenderArticleReferences(message)
 		return nil
 	default:
@@ -657,6 +657,7 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
 	var (
 		sourceID    string
 		contentType = models.ContentTypeHTML
+		extraParts  []string
 	)
 	switch inboxRecord.Channel {
 	case inbox.ChannelEmail:
@@ -706,6 +707,18 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
 		if isWhatsAppTemplate {
 			contentType = models.ContentTypeText
 		}
+	case inbox.ChannelInstagram:
+		parts, err := m.prepareInstagramOutbound(inboxRecord, conversationUUID, content, media, metaMap)
+		if err != nil {
+			return models.Message{}, err
+		}
+		// Each Instagram message holds text or one photo, and a long text goes out as several messages, each with its own provider id.
+		if len(parts) > 0 {
+			content, extraParts = parts[0], parts[1:]
+			contentType = models.ContentTypeText
+		} else {
+			content = ""
+		}
 	}
 
 	// Marshal meta.
@@ -733,6 +746,18 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
 	}
 	if err := m.InsertMessage(&message); err != nil {
 		return models.Message{}, err
+	}
+	// The first message is the one returned. The echo id belongs to it alone.
+	if len(extraParts) > 0 {
+		delete(metaMap, "echo_id")
+	}
+	for _, part := range extraParts {
+		next := message
+		next.ID, next.UUID, next.Content = 0, "", part
+		next.Meta, _ = json.Marshal(metaMap)
+		if err := m.InsertMessage(&next); err != nil {
+			return models.Message{}, err
+		}
 	}
 	return message, nil
 }

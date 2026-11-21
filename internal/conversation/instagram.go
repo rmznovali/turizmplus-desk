@@ -4,10 +4,28 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/abhinavxd/libredesk/internal/conversation/models"
+	"github.com/abhinavxd/libredesk/internal/envelope"
+	"github.com/abhinavxd/libredesk/internal/inbox/channel/instagram"
+	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
+	mmodels "github.com/abhinavxd/libredesk/internal/media/models"
+	"github.com/abhinavxd/libredesk/internal/stringutil"
 )
+
+const (
+	// instagramMaxTextBytes is Meta's text limit: 1000 bytes of UTF-8, not characters.
+	instagramMaxTextBytes  = 1000
+	instagramMaxImageBytes = 8 * 1024 * 1024 // Meta's image attachment cap
+)
+
+var instagramImageTypes = []string{"image/jpeg", "image/png"}
 
 // InstagramAppReplyMetaKey marks an outgoing message that staff sent from the Instagram phone app.
 const InstagramAppReplyMetaKey = "instagram_app_reply"
@@ -70,4 +88,115 @@ func (m *Manager) ApplyInstagramSeen(mid string, at time.Time) error {
 		m.BroadcastMessageUpdate(r.ConversationUUID, r.UUID, map[string]any{"meta": stripCSATUUID(r.Meta)})
 	}
 	return nil
+}
+
+// prepareInstagramOutbound checks a reply against Instagram's rules and writes the recipient into metaMap.
+// It returns the plain-text messages to queue, in order: each at most 1000 bytes, or none for a one-photo reply.
+func (m *Manager) prepareInstagramOutbound(inboxRecord imodels.Inbox, conversationUUID, content string, media []mmodels.Media, metaMap map[string]any) ([]string, error) {
+	var conv struct {
+		InboxID   int `db:"inbox_id"`
+		ContactID int `db:"contact_id"`
+	}
+	if err := m.q.GetConversationInboxContact.Get(&conv, conversationUUID); err != nil {
+		m.lo.Error("error fetching conversation inbox and contact", "conversation_uuid", conversationUUID, "error", err)
+		return nil, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	if conv.InboxID != inboxRecord.ID {
+		return nil, envelope.NewError(envelope.InputError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	igsid, err := m.userStore.GetChannelIdentity(conv.ContactID, instagram.ChannelInstagram)
+	if err != nil {
+		return nil, err
+	}
+	if igsid == "" {
+		return nil, envelope.NewError(envelope.InputError, m.i18n.T("conversation.instagram.error.contactNotLinked"), nil)
+	}
+	if !m.whatsAppWindowOpen(conv.ContactID, conv.InboxID) {
+		return nil, envelope.NewError(envelope.InputError, m.i18n.T("conversation.instagram.error.windowClosed"), nil)
+	}
+	text := strings.TrimSpace(stringutil.HTML2Instagram(content))
+	if len(media) > 1 {
+		return nil, envelope.NewError(envelope.InputError, m.i18n.T("conversation.instagram.error.oneAttachment"), nil)
+	}
+	for _, md := range media {
+		if !slices.Contains(instagramImageTypes, strings.ToLower(md.ContentType)) {
+			return nil, envelope.NewError(envelope.InputError, m.i18n.T("conversation.instagram.error.imageOnly"), nil)
+		}
+		if md.Size > instagramMaxImageBytes {
+			return nil, envelope.NewError(envelope.InputError, m.i18n.Ts("conversation.instagram.error.imageTooLarge", "size", strconv.Itoa(instagramMaxImageBytes/(1024*1024))), nil)
+		}
+		if text != "" {
+			return nil, envelope.NewError(envelope.InputError, m.i18n.T("conversation.instagram.error.textWithImage"), nil)
+		}
+	}
+	if len(media) == 0 && text == "" {
+		return nil, envelope.NewError(envelope.InputError, m.i18n.T("globals.messages.messageOrAttachmentRequired"), nil)
+	}
+
+	raw, err := json.Marshal(instagram.SendMeta{RecipientID: igsid})
+	if err != nil {
+		return nil, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	metaMap["instagram"] = json.RawMessage(raw)
+	if len(media) > 0 {
+		return nil, nil
+	}
+	return splitInstagramText(text, instagramMaxTextBytes), nil
+}
+
+// splitInstagramText cuts text into parts of at most max bytes, at whitespace when possible and never inside a rune.
+func splitInstagramText(text string, max int) []string {
+	var parts []string
+	for len(text) > max {
+		cut := max
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+		at := cut
+		for at > 0 && !unicode.IsSpace(rune(text[at])) {
+			at--
+		}
+		if at == 0 {
+			parts = append(parts, text[:cut])
+			text = text[cut:]
+			continue
+		}
+		parts = append(parts, strings.TrimRight(text[:at], " \t\r\n"))
+		text = strings.TrimLeft(text[at+1:], " \t\r\n")
+	}
+	return append(parts, text)
+}
+
+// sendInstagramCSAT sends the rating link inside the 24-hour window. Outside it the survey is skipped.
+func (m *Manager) sendInstagramCSAT(actorUserID int, conversation models.Conversation, csatUUID, csatURL string) error {
+	if !m.whatsAppWindowOpen(conversation.ContactID, conversation.InboxID) {
+		m.lo.Info("instagram CSAT skipped: the 24-hour window is closed", "conversation_uuid", conversation.UUID)
+		return nil
+	}
+	meta := map[string]any{"is_csat": true, "is_automated": true, "csat_uuid": csatUUID}
+	content := m.i18n.Ts("conversation.instagram.csatMessage", "link", csatURL)
+	if _, err := m.QueueReply(nil, conversation.InboxID, actorUserID, conversation.ContactID, conversation.UUID, content, nil, nil, nil, "" /** sendFrom **/, meta); err != nil {
+		m.lo.Error("error sending instagram CSAT link", "conversation_uuid", conversation.UUID, "error", err)
+		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	return nil
+}
+
+// InstagramSeenTarget returns the inbox ID and guest IGSID of the latest unseen inbound message, or zero values when there is none.
+func (m *Manager) InstagramSeenTarget(uuid string, userID int, messageUUID string) (int, string, error) {
+	var row struct {
+		InboxID   int `db:"inbox_id"`
+		ContactID int `db:"contact_id"`
+	}
+	if err := m.q.GetInstagramSeenTarget.Get(&row, uuid, userID, messageUUID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, "", nil
+		}
+		return 0, "", err
+	}
+	igsid, err := m.userStore.GetChannelIdentity(row.ContactID, instagram.ChannelInstagram)
+	if err != nil {
+		return 0, "", err
+	}
+	return row.InboxID, igsid, nil
 }

@@ -2,13 +2,19 @@ package conversation
 
 import (
 	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/abhinavxd/libredesk/internal/automation"
 	"github.com/abhinavxd/libredesk/internal/conversation/models"
 	"github.com/abhinavxd/libredesk/internal/dbutil"
 	"github.com/abhinavxd/libredesk/internal/inbox"
+	instagramChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/instagram"
+	mmodels "github.com/abhinavxd/libredesk/internal/media/models"
 	slaModels "github.com/abhinavxd/libredesk/internal/sla/models"
 	"github.com/abhinavxd/libredesk/internal/template"
 	"github.com/abhinavxd/libredesk/internal/testutil"
@@ -151,5 +157,230 @@ func TestApplyInstagramSeenMarksEarlierMessages(t *testing.T) {
 		if got != want {
 			t.Fatalf("%s: provider_status %q, want %q", src, got, want)
 		}
+	}
+}
+
+// newInstagramReplyTest is newInstagramConversationTest with the contact linked to IGSID1.
+func newInstagramReplyTest(t *testing.T) (*Manager, *sqlx.DB, models.Conversation) {
+	t.Helper()
+	m, db, conv := newInstagramConversationTest(t)
+	if _, err := db.Exec(`INSERT INTO contact_channel_identities (contact_id, channel, identifier) VALUES ($1, 'instagram', 'IGSID1')`, conv.ContactID); err != nil {
+		t.Fatal(err)
+	}
+	return m, db, conv
+}
+
+func queueIG(m *Manager, conv models.Conversation, media []mmodels.Media, content string) (models.Message, error) {
+	return m.QueueReply(media, conv.InboxID, 1, conv.ContactID, conv.UUID, content, nil, nil, nil, "", map[string]any{})
+}
+
+func TestQueueInstagramReply(t *testing.T) {
+	m, db, conv := newInstagramReplyTest(t)
+	msg, err := queueIG(m, conv, nil, "<p>Merhaba</p>")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var meta struct {
+		Instagram instagramChannel.SendMeta `json:"instagram"`
+	}
+	json.Unmarshal(msg.Meta, &meta)
+	if meta.Instagram.RecipientID != "IGSID1" || msg.Status != models.MessageStatusPending || msg.Content != "Merhaba" {
+		t.Fatalf("%+v %s %q", meta, msg.Status, msg.Content)
+	}
+	for _, tc := range []struct {
+		name    string
+		setup   string
+		content string
+		media   []mmodels.Media
+		wantKey string
+	}{
+		{"window closed", `UPDATE conversations SET last_inbound_at = NOW() - INTERVAL '25 hours'`, "Hi", nil, "conversation.instagram.error.windowClosed"},
+		{"two photos", "", "", []mmodels.Media{{Filename: "a.png", ContentType: "image/png", Size: 10}, {Filename: "b.png", ContentType: "image/png", Size: 10}}, "conversation.instagram.error.oneAttachment"},
+		{"pdf", "", "", []mmodels.Media{{Filename: "a.pdf", ContentType: "application/pdf", Size: 10}}, "conversation.instagram.error.imageOnly"},
+		{"text with photo", "", "Hi", []mmodels.Media{{Filename: "a.png", ContentType: "image/png", Size: 10}}, "conversation.instagram.error.textWithImage"},
+		{"blank", "", "<p> </p>", nil, "globals.messages.messageOrAttachmentRequired"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.setup != "" {
+				db.MustExec(tc.setup)
+				t.Cleanup(func() { db.MustExec(`UPDATE conversations SET last_inbound_at = NOW()`) })
+			}
+			_, err := queueIG(m, conv, tc.media, tc.content)
+			if err == nil || err.Error() != m.i18n.T(tc.wantKey) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+	t.Run("too large photo", func(t *testing.T) {
+		_, err := queueIG(m, conv, []mmodels.Media{{Filename: "a.png", ContentType: "image/png", Size: instagramMaxImageBytes + 1}}, "")
+		if err == nil || !strings.Contains(err.Error(), "8 MB") {
+			t.Fatalf("got %v", err)
+		}
+	})
+	t.Run("one photo only", func(t *testing.T) {
+		got, err := queueIG(m, conv, []mmodels.Media{{Filename: "a.png", ContentType: "image/png", Size: 10}}, "<p></p>")
+		if err != nil || got.Content != "" {
+			t.Fatalf("%v %q", err, got.Content)
+		}
+	})
+}
+
+func TestQueueInstagramReplyContactNotLinked(t *testing.T) {
+	m, _, conv := newInstagramConversationTest(t)
+	_, err := queueIG(m, conv, nil, "Hi")
+	if err == nil || err.Error() != m.i18n.T("conversation.instagram.error.contactNotLinked") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestQueueInstagramReplySplitsLongText(t *testing.T) {
+	m, db, conv := newInstagramReplyTest(t)
+	text := strings.TrimSpace(strings.Repeat("Çok güzel bir villa, havuzu şık ve ığdır gibi. ", 47))
+	if len(text) < 2400 || len(text) > 2700 {
+		t.Fatalf("fixture is %d bytes", len(text))
+	}
+	if _, err := queueIG(m, conv, nil, "<p>"+text+"</p>"); err != nil {
+		t.Fatal(err)
+	}
+	var parts []string
+	if err := db.Select(&parts, `SELECT content FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing' ORDER BY id`, conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(parts) != 3 {
+		t.Fatalf("got %d messages", len(parts))
+	}
+	for _, p := range parts {
+		if len(p) > 1000 || !utf8.ValidString(p) || strings.TrimSpace(p) == "" {
+			t.Fatalf("bad part (%d bytes)", len(p))
+		}
+	}
+	if strings.Join(parts, " ") != text {
+		t.Fatal("parts do not add up to the text")
+	}
+}
+
+func TestSplitInstagramTextNoWhitespace(t *testing.T) {
+	text := strings.Repeat("ş", 1200) // 2400 bytes, no break point
+	parts := splitInstagramText(text, 1000)
+	if strings.Join(parts, "") != text || len(parts) != 3 {
+		t.Fatalf("got %d parts", len(parts))
+	}
+	for _, p := range parts {
+		if len(p) > 1000 || !utf8.ValidString(p) {
+			t.Fatalf("bad part (%d bytes)", len(p))
+		}
+	}
+}
+
+func TestRenderMessageInTemplateInstagram(t *testing.T) {
+	m, _, _ := newInstagramConversationTest(t)
+	if err := m.RenderMessageInTemplate("instagram", &models.Message{Content: "x"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMarkPendingForRetryClearsInstagramSourceID(t *testing.T) {
+	m, db, conv := newInstagramConversationTest(t)
+	insertOutgoing(t, db, conv, "failed", false, "mid.f", "1 minute")
+	var uuid string
+	if err := db.Get(&uuid, `SELECT uuid FROM conversation_messages WHERE source_id = 'mid.f'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.MarkMessageAsPending(uuid); err != nil {
+		t.Fatal(err)
+	}
+	var row struct {
+		Status   string
+		SourceID sql.NullString `db:"source_id"`
+	}
+	if err := db.Get(&row, `SELECT status, source_id FROM conversation_messages WHERE uuid = $1`, uuid); err != nil {
+		t.Fatal(err)
+	}
+	if row.Status != "pending" || row.SourceID.Valid {
+		t.Fatalf("%+v", row)
+	}
+}
+
+type failingInstagramInbox struct{ inbox.Inbox }
+
+func (failingInstagramInbox) Channel() string                   { return "instagram" }
+func (failingInstagramInbox) Send(models.OutboundMessage) error { return errors.New("meta down") }
+
+type failingInboxStore struct{ *inbox.Manager }
+
+func (failingInboxStore) Get(int) (inbox.Inbox, error) { return failingInstagramInbox{}, nil }
+
+type noAttachmentMedia struct{ mediaStore }
+
+func (noAttachmentMedia) GetByModel(int, string) ([]mmodels.Media, error) { return nil, nil }
+
+func TestSendOutgoingInstagramFailureIsRecorded(t *testing.T) {
+	m, db, conv := newInstagramReplyTest(t)
+	m.inboxStore = failingInboxStore{m.inboxStore.(*inbox.Manager)}
+	m.mediaStore = noAttachmentMedia{m.mediaStore}
+	msg, err := queueIG(m, conv, nil, "Hi")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.sendOutgoingMessage(msg)
+	var row struct {
+		Status string
+		Reason sql.NullString
+	}
+	if err := db.Get(&row, `SELECT status, meta->>'provider_failure_reason' AS reason FROM conversation_messages WHERE uuid = $1`, msg.UUID); err != nil {
+		t.Fatal(err)
+	}
+	if row.Status != "failed" || row.Reason.String != "meta down" {
+		t.Fatalf("%+v", row)
+	}
+}
+
+func TestSendInstagramCSAT(t *testing.T) {
+	m, db, conv := newInstagramReplyTest(t)
+	count := func() int {
+		var n int
+		db.Get(&n, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, conv.ID)
+		return n
+	}
+	if err := m.sendInstagramCSAT(1, conv, "csat-uuid", "https://desk.example.com/csat/csat-uuid"); err != nil {
+		t.Fatal(err)
+	}
+	var row struct {
+		Text string `db:"text_content"`
+		CSAT string `db:"csat"`
+	}
+	if err := db.Get(&row, `SELECT text_content, meta->>'is_csat' AS csat FROM conversation_messages WHERE conversation_id = $1`, conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 1 || !strings.Contains(row.Text, "https://desk.example.com/csat/csat-uuid") || row.CSAT != "true" {
+		t.Fatalf("%+v", row)
+	}
+	db.MustExec(`DELETE FROM conversation_messages`)
+	db.MustExec(`UPDATE conversations SET last_inbound_at = NOW() - INTERVAL '25 hours'`)
+	if err := m.sendInstagramCSAT(1, conv, "csat-uuid", "https://x/y"); err != nil || count() != 0 {
+		t.Fatalf("closed window: err %v, %d messages", err, count())
+	}
+}
+
+func TestInstagramSeenTarget(t *testing.T) {
+	m, db, conv := newInstagramReplyTest(t)
+	if _, err := db.Exec(`INSERT INTO conversation_messages (type, status, conversation_id, content, text_content, sender_id, sender_type, private, content_type, source_id, meta)
+		VALUES ('incoming', 'received', $1, 'x', 'x', $2, 'contact', false, 'text', 'mid.in', '{}')`, conv.ID, conv.ContactID); err != nil {
+		t.Fatal(err)
+	}
+	var agent int
+	if err := db.Get(&agent, `SELECT id FROM users WHERE email = 'System'`); err != nil {
+		t.Fatal(err)
+	}
+	inboxID, igsid, err := m.InstagramSeenTarget(conv.UUID, agent, "")
+	if err != nil || inboxID != conv.InboxID || igsid != "IGSID1" {
+		t.Fatalf("%d %q %v", inboxID, igsid, err)
+	}
+	if _, err := m.UpdateUserLastSeen(conv.UUID, agent, ""); err != nil {
+		t.Fatal(err)
+	}
+	inboxID, igsid, err = m.InstagramSeenTarget(conv.UUID, agent, "")
+	if err != nil || inboxID != 0 || igsid != "" {
+		t.Fatalf("after seen: %d %q %v", inboxID, igsid, err)
 	}
 }

@@ -418,6 +418,7 @@ type queries struct {
 	DeletePrivateMessage               *sqlx.Stmt `query:"delete-private-message"`
 	HasInFlightOutgoing                *sqlx.Stmt `query:"has-inflight-outgoing"`
 	ApplyInstagramSeen                 *sqlx.Stmt `query:"apply-instagram-seen"`
+	GetInstagramSeenTarget             *sqlx.Stmt `query:"get-instagram-seen-target"`
 
 	// Conversation continuity queries.
 	GetOfflineLiveChatConversations *sqlx.Stmt `query:"get-offline-livechat-conversations"`
@@ -1981,6 +1982,14 @@ func (m *Manager) SendCSATReply(actorUserID int, conversation models.Conversatio
 			return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 		}
 		return m.sendWhatsAppCSAT(actorUserID, conversation, csatResp.UUID, m.csatStore.MakePublicURL(appRootURL, csatResp.UUID))
+	}
+
+	if inb.Channel == inbox.ChannelInstagram {
+		appRootURL, err := m.settingsStore.GetAppRootURL()
+		if err != nil {
+			return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+		}
+		return m.sendInstagramCSAT(actorUserID, conversation, csatResp.UUID, m.csatStore.MakePublicURL(appRootURL, csatResp.UUID))
 	}
 
 	meta := map[string]any{
