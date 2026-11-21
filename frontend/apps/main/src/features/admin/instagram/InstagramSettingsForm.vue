@@ -27,6 +27,7 @@
           <FormControl>
             <Input type="text" autocomplete="off" v-bind="field" />
           </FormControl>
+          <CopyButton v-if="copyableToken" :text="copyableToken" />
           <Button type="button" variant="outline" @click="generateToken">
             {{ t('admin.instagram.verifyToken.generate') }}
           </Button>
@@ -58,7 +59,7 @@
 </template>
 
 <script setup>
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useForm } from 'vee-validate'
 import { toTypedSchema } from '@vee-validate/zod'
 import { useI18n } from 'vue-i18n'
@@ -93,6 +94,13 @@ const form = useForm({
   validationSchema: toTypedSchema(createFormSchema(t))
 })
 
+// After a save the server sends the token back masked. Keep the one typed or generated here visible until the page reloads, so it can be pasted into Meta.
+const keptToken = ref('')
+const copyableToken = computed(() => {
+  const v = form.values.webhook_verify_token || ''
+  return v && !v.includes('•') ? v : ''
+})
+
 const generateToken = () => {
   const bytes = crypto.getRandomValues(new Uint8Array(24))
   form.setFieldValue(
@@ -105,6 +113,8 @@ const onSubmit = form.handleSubmit(async (values) => {
   try {
     formLoading.value = true
     await props.submitForm(values)
+    keptToken.value = copyableToken.value
+    if (keptToken.value) form.setFieldValue('webhook_verify_token', keptToken.value)
     emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
       description: t('globals.messages.savedSuccessfully')
     })
@@ -122,7 +132,10 @@ watch(
   () => props.initialValues,
   (values) => {
     if (Object.keys(values).length === 0) return
-    form.setValues(values, false)
+    form.setValues(
+      keptToken.value ? { ...values, webhook_verify_token: keptToken.value } : values,
+      false
+    )
   },
   { deep: true }
 )

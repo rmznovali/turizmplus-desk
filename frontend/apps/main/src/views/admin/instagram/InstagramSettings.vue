@@ -18,6 +18,7 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
+import { useI18n } from 'vue-i18n'
 import LoadingOverlay from '@/components/layout/LoadingOverlay.vue'
 import InstagramSettingsForm from '@/features/admin/instagram/InstagramSettingsForm.vue'
 import AdminSplitLayout from '@/layouts/admin/AdminSplitLayout.vue'
@@ -26,6 +27,7 @@ import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
 import { handleHTTPError } from '@shared-ui/utils/http.js'
 import api from '@/api'
 
+const { t } = useI18n()
 const emitter = useEmitter()
 const initialValues = ref({})
 const webhookUrl = ref('')
@@ -65,6 +67,9 @@ const submitForm = async (values) => {
     'instagram.app_secret': secret(values.app_secret),
     'instagram.webhook_verify_token': secret(values.webhook_verify_token)
   })
-  await load()
+  // The save is done. A failed reload must not look like a failed save.
+  load().catch(() => {
+    emitter.emit(EMITTER_EVENTS.SHOW_TOAST, { description: t('admin.instagram.reloadFailed') })
+  })
 }
 </script>
