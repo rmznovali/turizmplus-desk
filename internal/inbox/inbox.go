@@ -29,9 +29,10 @@ import (
 )
 
 const (
-	ChannelEmail    = "email"
-	ChannelLiveChat = "livechat"
-	ChannelWhatsApp = "whatsapp"
+	ChannelEmail     = "email"
+	ChannelLiveChat  = "livechat"
+	ChannelWhatsApp  = "whatsapp"
+	ChannelInstagram = "instagram"
 )
 
 var (
@@ -503,6 +504,9 @@ func (m *Manager) Update(id int, inbox imodels.Inbox) (imodels.Inbox, error) {
 			return imodels.Inbox{}, err
 		}
 		inbox.Config = merged
+	case ChannelInstagram:
+		// Staff cannot edit the account or token. Reconnecting replaces them through UpdateConfig.
+		inbox.Config = current.Config
 	}
 
 	// Encrypt sensitive fields before updating

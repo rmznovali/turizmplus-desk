@@ -32,10 +32,12 @@ import (
 	"github.com/abhinavxd/libredesk/internal/importer"
 	"github.com/abhinavxd/libredesk/internal/inbox"
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/email"
+	instagramChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/instagram"
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/livechat"
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/livechat/proactive"
 	whatsappChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/whatsapp"
 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
+	instagramapi "github.com/abhinavxd/libredesk/internal/instagram"
 	"github.com/abhinavxd/libredesk/internal/macro"
 	"github.com/abhinavxd/libredesk/internal/media"
 	fs "github.com/abhinavxd/libredesk/internal/media/stores/localfs"
@@ -834,8 +836,32 @@ func initWhatsAppInbox(inboxRecord imodels.Inbox, msgStore inbox.MessageStore, c
 	return inb, nil
 }
 
+// initInstagramInbox initializes an Instagram DM inbox.
+func initInstagramInbox(inboxRecord imodels.Inbox, msgStore inbox.MessageStore, client *instagramapi.Client, sourceUpdater instagramChannel.SourceIDUpdater) (inbox.Inbox, error) {
+	lo := initLogger("instagram_inbox")
+	var config instagramChannel.Config
+	if err := json.Unmarshal(inboxRecord.Config, &config); err != nil {
+		return nil, fmt.Errorf("unmarshalling instagram config for inbox %q: %w", inboxRecord.Name, err)
+	}
+
+	inb, err := instagramChannel.New(msgStore, instagramChannel.Opts{
+		ID:            inboxRecord.ID,
+		Name:          inboxRecord.Name,
+		Config:        config,
+		Client:        client,
+		Lo:            lo,
+		SourceUpdater: sourceUpdater,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("initializing `%s` inbox: `%s` error: %w", inboxRecord.Channel, inboxRecord.Name, err)
+	}
+
+	lo.Info("inbox initialized", "inbox_id", inboxRecord.ID, "channel", inboxRecord.Channel)
+	return inb, nil
+}
+
 // makeInboxInitializer creates an inbox initializer function.
-func makeInboxInitializer(mgr *inbox.Manager, signAvatarURL func(*null.String), waClient *whatsappapi.Client, sourceUpdater whatsappChannel.SourceIDUpdater, authStatusHook email.AuthStatusCallback) func(imodels.Inbox, inbox.MessageStore, inbox.UserStore) (inbox.Inbox, error) {
+func makeInboxInitializer(mgr *inbox.Manager, signAvatarURL func(*null.String), waClient *whatsappapi.Client, igClient *instagramapi.Client, sourceUpdater whatsappChannel.SourceIDUpdater, authStatusHook email.AuthStatusCallback) func(imodels.Inbox, inbox.MessageStore, inbox.UserStore) (inbox.Inbox, error) {
 	return func(inboxR imodels.Inbox, msgStore inbox.MessageStore, usrStore inbox.UserStore) (inbox.Inbox, error) {
 		switch inboxR.Channel {
 		case inbox.ChannelEmail:
@@ -844,6 +870,8 @@ func makeInboxInitializer(mgr *inbox.Manager, signAvatarURL func(*null.String), 
 			return initLiveChatInbox(inboxR, msgStore, usrStore, signAvatarURL)
 		case inbox.ChannelWhatsApp:
 			return initWhatsAppInbox(inboxR, msgStore, waClient, sourceUpdater)
+		case inbox.ChannelInstagram:
+			return initInstagramInbox(inboxR, msgStore, igClient, sourceUpdater)
 		default:
 			return nil, fmt.Errorf("unknown inbox channel: %s", inboxR.Channel)
 		}
@@ -857,15 +885,15 @@ func reloadInbox(app *App, id int) error {
 	if err := ensureWhatsAppIngester(app); err != nil {
 		app.lo.Error("error starting whatsapp ingester after an inbox change", "id", id, "error", err)
 	}
-	return app.inbox.ReloadInbox(app.ctx, id, makeInboxInitializer(app.inbox, app.conversation.SignAvatarURL, app.whatsappClient, app.conversation, makeInboxAuthStatusHook(app)))
+	return app.inbox.ReloadInbox(app.ctx, id, makeInboxInitializer(app.inbox, app.conversation.SignAvatarURL, app.whatsappClient, app.instagramClient, app.conversation, makeInboxAuthStatusHook(app)))
 }
 
 // startInboxes registers the active inboxes and starts receiver for each.
-func startInboxes(ctx context.Context, mgr *inbox.Manager, msgStore inbox.MessageStore, usrStore inbox.UserStore, signAvatarURL func(*null.String), waClient *whatsappapi.Client, sourceUpdater whatsappChannel.SourceIDUpdater, authStatusHook email.AuthStatusCallback) {
+func startInboxes(ctx context.Context, mgr *inbox.Manager, msgStore inbox.MessageStore, usrStore inbox.UserStore, signAvatarURL func(*null.String), waClient *whatsappapi.Client, igClient *instagramapi.Client, sourceUpdater whatsappChannel.SourceIDUpdater, authStatusHook email.AuthStatusCallback) {
 	mgr.SetMessageStore(msgStore)
 	mgr.SetUserStore(usrStore)
 
-	if err := mgr.InitInboxes(makeInboxInitializer(mgr, signAvatarURL, waClient, sourceUpdater, authStatusHook)); err != nil {
+	if err := mgr.InitInboxes(makeInboxInitializer(mgr, signAvatarURL, waClient, igClient, sourceUpdater, authStatusHook)); err != nil {
 		log.Fatalf("error initializing inboxes: %v", err)
 	}
 
@@ -880,6 +908,17 @@ func initWhatsAppClient() *whatsappapi.Client {
 	// Points the client at a stand-in Graph API. Tests set it, production leaves it empty.
 	if url := strings.TrimSpace(ko.String("whatsapp.api_url")); url != "" {
 		log.Printf("WARNING: whatsapp api_url is overridden to %s, no message will reach Meta", url)
+		client.SetBaseURL(url)
+	}
+	return client
+}
+
+// initInstagramClient constructs the shared Instagram Graph API client.
+func initInstagramClient() *instagramapi.Client {
+	client := instagramapi.New(initLogger("instagram_client"))
+	// Points the client at a stand-in Graph API. Tests set it, production leaves it empty.
+	if url := strings.TrimSpace(ko.String("instagram.api_url")); url != "" {
+		log.Printf("WARNING: instagram api_url is overridden to %s, no message will reach Meta", url)
 		client.SetBaseURL(url)
 	}
 	return client

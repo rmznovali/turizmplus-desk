@@ -450,6 +450,7 @@
   "admin.inbox.tls.description": "TLS/SSL encryption, STARTTLS is commonly used.",
   "admin.inbox.waitTimeout": "Wait Timeout",
   "admin.inbox.waitTimeout.description": "Maximum time to wait to obtain a connection before timing out. Timeouts may occur when all open connections are busy sending e-mails and they're not returning to the pool fast enough. This is also the timeout used when creating new SMTP connections.",
+  "admin.inbox.instagram.error.useConnect": "Instagram inboxes are added with the Continue with Instagram button.",
   "admin.inbox.whatsapp.accessToken.description": "Use a permanent System User token. Temporary tokens expire in 24 hours.",
   "admin.inbox.whatsapp.appSecret.description": "Found under App settings > Basic in your Meta app.",
   "admin.inbox.whatsapp.csatTemplate.description": "This message is registered with Meta as a template and sent when a WhatsApp conversation is resolved.",

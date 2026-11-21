@@ -1,8 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
+
+	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
+	instagramapi "github.com/abhinavxd/libredesk/internal/instagram"
+	"github.com/knadh/koanf/v2"
 )
 
 func TestValidateQuickReplies(t *testing.T) {
@@ -53,5 +58,33 @@ func TestValidateLiveChatSessionDuration(t *testing.T) {
 				t.Fatalf("got error %v, want error %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestValidateInboxRejectsManualInstagramInbox(t *testing.T) {
+	app := testI18nApp(t)
+	in := imodels.Inbox{Name: "x", Channel: "instagram", Config: json.RawMessage(`{}`)}
+	err := validateInbox(app, in, false)
+	if err == nil || err.Error() != app.i18n.T("admin.inbox.instagram.error.useConnect") {
+		t.Fatalf("got %v", err)
+	}
+	if err := validateInbox(app, in, true); err != nil {
+		t.Fatalf("edits must pass: %v", err)
+	}
+}
+
+func TestInstagramInboxInitializer(t *testing.T) {
+	app, db := testInboxApp(t)
+	original := ko
+	t.Cleanup(func() { ko = original })
+	ko = koanf.New(".")
+	ko.Set("app.log_level", "error")
+	ko.Set("app.env", "dev")
+	var id int
+	db.Get(&id, `INSERT INTO inboxes (channel, name, "from", config) VALUES ('instagram','ig','', '{"instagram_id":"1","access_token":"T"}') RETURNING id`)
+	rec, _ := app.inbox.GetDBRecord(id)
+	inb, err := makeInboxInitializer(app.inbox, nil, nil, instagramapi.New(app.lo), nil, nil)(rec, nil, nil)
+	if err != nil || inb.Channel() != "instagram" {
+		t.Fatalf("got %v %v", inb, err)
 	}
 }

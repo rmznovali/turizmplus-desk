@@ -204,6 +204,19 @@ func (m *Inbox) ClearPasswords() error {
 			return err
 		}
 		m.Config = cleared
+	case "instagram":
+		var cfg map[string]any
+		if err := json.Unmarshal(m.Config, &cfg); err != nil {
+			return err
+		}
+		if v, ok := cfg["access_token"].(string); ok && v != "" {
+			cfg["access_token"] = strings.Repeat(stringutil.PasswordDummy, 10)
+		}
+		cleared, err := json.Marshal(cfg)
+		if err != nil {
+			return err
+		}
+		m.Config = cleared
 	default:
 		return nil
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/abhinavxd/libredesk/internal/inbox"
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/email"
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/email/oauth"
+	instagramChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/instagram"
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/livechat"
 	whatsappChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/whatsapp"
 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
@@ -509,6 +510,11 @@ func validateInbox(app *App, inbox imodels.Inbox, isUpdate bool) error {
 				return envelope.NewError(envelope.InputError, app.i18n.Ts("globals.messages.required", "name", "`app_secret`"), nil)
 			}
 		}
+	}
+
+	// Instagram inboxes are created by the connect flow, never by hand.
+	if inbox.Channel == instagramChannel.ChannelInstagram && !isUpdate {
+		return envelope.NewError(envelope.InputError, app.i18n.T("admin.inbox.instagram.error.useConnect"), nil)
 	}
 
 	// Validate livechat-specific configuration
