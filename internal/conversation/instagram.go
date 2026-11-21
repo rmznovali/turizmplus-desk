@@ -59,24 +59,50 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
 	defer tx.Rollback()
+	// A reply stored late must not drag the conversation back in time, nor answer a guest message that came after it.
+	var latest struct {
+		LastMessageAt sql.NullTime `db:"last_message_at"`
+		LastIncoming  sql.NullTime `db:"last_incoming"`
+	}
+	if err := tx.Get(&latest, `SELECT c.last_message_at, (SELECT MAX(created_at) FROM conversation_messages WHERE conversation_id = c.id AND type = 'incoming') AS last_incoming FROM conversations c WHERE c.id = $1`, msg.ConversationID); err != nil {
+		m.lo.Error("error reading the conversation before an instagram app reply", "conversation_id", msg.ConversationID, "error", err)
+		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
 	inlineUUIDs, err := m.InsertMessageTx(tx, &msg)
 	if err != nil {
 		return models.Message{}, err
 	}
+	answersLatest := true
 	if !sentAt.IsZero() {
-		msg.CreatedAt = sentAt
 		if _, err := tx.Exec(`UPDATE conversation_messages SET created_at = $1 WHERE id = $2`, sentAt, msg.ID); err != nil {
 			m.lo.Error("error setting the time of an instagram app reply", "message_id", msg.ID, "error", err)
 			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 		}
+		// The row keeps the event time for the thread order. The list and the live view only move forward.
+		if !latest.LastMessageAt.Valid || !sentAt.Before(latest.LastMessageAt.Time) {
+			msg.CreatedAt = sentAt
+		}
+		answersLatest = !latest.LastIncoming.Valid || !sentAt.Before(latest.LastIncoming.Time)
 	}
 	if err := tx.Commit(); err != nil {
 		m.lo.Error("error committing message insert transaction", "error", err)
 		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
 	m.AfterMessageInsert(&msg, inlineUUIDs)
-	m.recordAgentReply(msg)
+	if answersLatest {
+		m.recordAgentReply(msg)
+	}
 	return msg, nil
+}
+
+// RunInstagramNewConversationRules runs the new-conversation rules of a thread a phone-app reply already announced, so it is not announced twice.
+func (m *Manager) RunInstagramNewConversationRules(conversationUUID string) {
+	conversation, err := m.GetConversation(0, conversationUUID, "")
+	if err != nil {
+		m.lo.Error("error fetching conversation for the new-conversation rules", "conversation_uuid", conversationUUID, "error", err)
+		return
+	}
+	m.automation.EvaluateNewConversationRules(conversation)
 }
 
 // ConversationHasMessages reports whether a conversation holds any incoming or outgoing message, or with incomingOnly any guest message.

@@ -558,3 +558,31 @@ func TestSplitInstagramTextKeepsCharactersWhole(t *testing.T) {
 		}
 	}
 }
+
+// A phone reply stored late, after a newer guest message, keeps its place in the thread but neither moves the list back nor answers that newer message.
+func TestLateInstagramAppReplyDoesNotAnswerANewerGuestMessage(t *testing.T) {
+	m, db, conv := newInstagramConversationTest(t)
+	guestAt := time.Now().Add(-1 * time.Minute).Truncate(time.Second)
+	db.MustExec(`INSERT INTO conversation_messages (type, status, conversation_id, content, text_content, sender_id, sender_type, private, content_type, source_id, meta, created_at)
+		VALUES ('incoming', 'received', $1, 'Merhaba', 'Merhaba', $2, 'contact', false, 'text', 'mid.guest.new', '{}', $3)`, conv.ID, conv.ContactID, guestAt)
+	db.MustExec(`UPDATE conversations SET last_message_at = $2, waiting_since = $2 WHERE id = $1`, conv.ID, guestAt)
+	sentAt := guestAt.Add(-30 * time.Minute)
+	got, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Late", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.late2"), Channel: "instagram"}, sentAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created, lastAt time.Time
+	var waiting sql.NullTime
+	if err := db.QueryRow(`SELECT m.created_at, c.last_message_at, c.waiting_since FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id WHERE m.uuid = $1`, got.UUID).Scan(&created, &lastAt, &waiting); err != nil {
+		t.Fatal(err)
+	}
+	if !created.Equal(sentAt) {
+		t.Fatalf("created_at = %v, want the event time %v", created, sentAt)
+	}
+	if lastAt.Before(guestAt) {
+		t.Fatalf("last_message_at moved back to %v", lastAt)
+	}
+	if !waiting.Valid || len(m.slaStore.(*recordingSLA).metrics) != 0 {
+		t.Fatalf("the late reply answered the newer guest message: waiting=%v sla=%v", waiting, m.slaStore.(*recordingSLA).metrics)
+	}
+}

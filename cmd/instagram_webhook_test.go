@@ -688,3 +688,43 @@ func TestInstagramGuestRetryAfterEchoStillRunsAutomationRules(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// A thread the phone reply started is announced once: the guest message that follows only runs the rules.
+func TestInstagramGuestMessageAfterEchoAnnouncesTheThreadOnce(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	inboxID := seedIngestInstagramInbox(t, db, igAccount, true)
+	hook := igWebhookOf(app)
+	var aiUserID int
+	if err := db.Get(&aiUserID, `INSERT INTO users (type, first_name, last_name, email, enabled) VALUES ('ai_assistant', 'Bot', '', 'bot16@example.test', true) RETURNING id`); err != nil {
+		t.Fatal(err)
+	}
+	rules := fmt.Sprintf(`[{"group_operator":"OR","groups":[{"logical_op":"OR","rules":[{"field":"inbox","field_type":"conversation","operator":"equals","value":"%d"}]}],"actions":[{"type":"assign_user","value":["%d"]}]}]`, inboxID, aiUserID)
+	if _, err := db.Exec(`INSERT INTO automation_rules (name, type, events, rules) VALUES ('ig ai once', 'new_conversation', '{}', $1)`, rules); err != nil {
+		t.Fatal(err)
+	}
+	app.automation.ReloadRules()
+	if err := ingestInstagramEvent(t.Context(), app, igEcho("mid.phone16", "IGSID16", "Merhaba, size yazıyoruz")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ingestInstagramEvent(t.Context(), app, igMessage("mid.g16", "IGSID16", "Müsait mi?")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var assigned sql.NullInt64
+		if err := db.Get(&assigned, `SELECT assigned_user_id FROM conversations WHERE inbox_id = $1`, inboxID); err != nil {
+			t.Fatal(err)
+		}
+		if assigned.Valid && int(assigned.Int64) == aiUserID {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the new-conversation rules did not run: %v", assigned)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if n := hook.count(wmodels.EventConversationCreated); n != 1 {
+		t.Fatalf("conversation.created fired %d times, want 1", n)
+	}
+}

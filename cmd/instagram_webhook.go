@@ -132,7 +132,7 @@ func ingestInstagramMessage(ctx context.Context, app *App, ev instagram.ParsedEv
 
 	content := instagramMessageContent(app, ev, results)
 
-	conversationID, conversationUUID, isNewConversation, err := findOrCreateInstagramConversation(app, inbRec, contactID, content, true)
+	conversationID, conversationUUID, isNewConversation, rulesOnly, err := findOrCreateInstagramConversation(app, inbRec, contactID, content, true)
 	if err != nil {
 		return err
 	}
@@ -160,6 +160,9 @@ func ingestInstagramMessage(ctx context.Context, app *App, ev instagram.ParsedEv
 	}
 	if _, err := app.conversation.ProcessIncomingWhatsAppMessage(msg, isNewConversation, ev.Timestamp); err != nil {
 		return fmt.Errorf("processing instagram message: %w", err)
+	}
+	if rulesOnly {
+		app.conversation.RunInstagramNewConversationRules(conversationUUID)
 	}
 	return nil
 }
@@ -239,7 +242,7 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 
 	content := instagramMessageContent(app, ev, results)
 
-	conversationID, conversationUUID, isNewConversation, err := findOrCreateInstagramConversation(app, inbRec, contactID, content, false)
+	conversationID, conversationUUID, isNewConversation, _, err := findOrCreateInstagramConversation(app, inbRec, contactID, content, false)
 	if err != nil {
 		return err
 	}
@@ -265,8 +268,9 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 }
 
 // findOrCreateInstagramConversation returns the conversation a message belongs in: the open one, a recently resolved one the insert reopens, or a new one.
-// isNew is also true for an open conversation left by an earlier attempt whose message insert failed: for a guest message one with no guest message yet (a phone reply may be in it), for an echo one with no message at all. So the first guest message still runs the new-conversation rules.
-func findOrCreateInstagramConversation(app *App, inbRec imodels.Inbox, contactID int, content string, forGuest bool) (int, string, bool, error) {
+// isNew means the thread is not announced yet (new, or left empty by an attempt whose insert failed): the message insert announces it and runs the new-conversation rules.
+// rulesOnly is for a guest message in a thread a phone reply already announced: it has no guest message yet, so only the rules still have to run.
+func findOrCreateInstagramConversation(app *App, inbRec imodels.Inbox, contactID int, content string, forGuest bool) (int, string, bool, bool, error) {
 	inboxID := inbRec.ID
 	id, uuid, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID)
 	if errors.Is(err, sql.ErrNoRows) && inbRec.ReopenWindowHours > 0 {
@@ -287,18 +291,25 @@ func findOrCreateInstagramConversation(app *App, inbRec imodels.Inbox, contactID
 			0,          /** rate_limit_window **/
 		)
 		if err != nil {
-			return 0, "", false, fmt.Errorf("creating conversation: %w", err)
+			return 0, "", false, false, fmt.Errorf("creating conversation: %w", err)
 		}
-		return id, uuid, true, nil
+		return id, uuid, true, false, nil
 	}
 	if err != nil {
-		return 0, "", false, fmt.Errorf("looking up conversation: %w", err)
+		return 0, "", false, false, fmt.Errorf("looking up conversation: %w", err)
 	}
-	hasMessages, err := app.conversation.ConversationHasMessages(id, forGuest)
+	hasMessages, err := app.conversation.ConversationHasMessages(id, false)
 	if err != nil {
-		return 0, "", false, fmt.Errorf("checking conversation messages: %w", err)
+		return 0, "", false, false, fmt.Errorf("checking conversation messages: %w", err)
 	}
-	return id, uuid, !hasMessages, nil
+	if !forGuest || !hasMessages {
+		return id, uuid, !hasMessages, false, nil
+	}
+	hasGuestMessage, err := app.conversation.ConversationHasMessages(id, true)
+	if err != nil {
+		return 0, "", false, false, fmt.Errorf("checking conversation messages: %w", err)
+	}
+	return id, uuid, false, !hasGuestMessage, nil
 }
 
 // instagramAttachments collects the downloaded copies.
