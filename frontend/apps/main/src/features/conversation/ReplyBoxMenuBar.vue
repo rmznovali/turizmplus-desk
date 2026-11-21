@@ -168,6 +168,7 @@ import { useConversationStore } from '@main/stores/conversation'
 import { useEmitter } from '@main/composables/useEmitter'
 import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
 import { WHATSAPP_MEDIA_ACCEPT } from '@main/features/conversation/whatsappMedia'
+import { INSTAGRAM_MEDIA_ACCEPT } from '@main/features/conversation/instagramWindow'
 import { MACROS_COMMAND, useCommandPalette } from '@main/features/command/useCommandPalette'
 
 const EmojiPicker = defineAsyncComponent(async () => {
@@ -185,6 +186,7 @@ const emit = defineEmits(['emojiSelect', 'generateReply'])
 const props = defineProps({
   isFullscreen: Boolean,
   isWhatsApp: Boolean,
+  isInstagram: Boolean,
   showWhatsAppTemplate: Boolean,
   isSending: Boolean,
   isGenerating: Boolean,
@@ -228,7 +230,10 @@ const conversationStore = useConversationStore()
 const emitter = useEmitter()
 const palette = useCommandPalette()
 
-const attachmentAccept = computed(() => (props.isWhatsApp ? WHATSAPP_MEDIA_ACCEPT : undefined))
+const attachmentAccept = computed(() => {
+  if (props.isInstagram) return INSTAGRAM_MEDIA_ACCEPT
+  return props.isWhatsApp ? WHATSAPP_MEDIA_ACCEPT : undefined
+})
 
 const openMacroPicker = () => {
   palette.openPalette({ parent: MACROS_COMMAND })

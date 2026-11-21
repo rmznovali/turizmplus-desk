@@ -190,6 +190,13 @@ import { getTextFromHTML } from '@shared-ui/utils/string'
 import { EMITTER_EVENTS } from '@main/constants/emitterEvents.js'
 import { MACRO_CONTEXT } from '@main/constants/conversation'
 import { WHATSAPP_CHANNEL, isWhatsAppWindowOpen } from '@main/features/conversation/whatsappTemplate'
+import {
+  INSTAGRAM_CHANNEL,
+  INSTAGRAM_MAX_IMAGE_BYTES,
+  buildInstagramReplyParts,
+  instagramFileProblem,
+  isInstagramWindowOpen
+} from '@main/features/conversation/instagramWindow'
 import { useUserStore } from '@main/stores/user'
 import { useDraftManager } from '@main/composables/useDraftManager'
 import api from '@main/api'
@@ -274,8 +281,32 @@ function buildWhatsAppReplyParts(content, files) {
   return parts
 }
 
+function validateInstagramFiles(files) {
+  const valid = []
+  for (const file of files) {
+    const problem = instagramFileProblem(file)
+    if (problem) {
+      emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+        variant: 'destructive',
+        description:
+          problem === 'type'
+            ? t('conversation.instagram.error.imageOnly')
+            : t('conversation.instagram.error.imageTooLarge', {
+                size: INSTAGRAM_MAX_IMAGE_BYTES / (1024 * 1024)
+              })
+      })
+    } else {
+      valid.push(file)
+    }
+  }
+  return valid
+}
+
 function validateWhatsAppFiles(files) {
   if (messageType.value === 'private_note') return files
+  if (conversationStore.current?.inbox_channel === INSTAGRAM_CHANNEL) {
+    return validateInstagramFiles(files)
+  }
   if (conversationStore.current?.inbox_channel !== WHATSAPP_CHANNEL) return files
   const valid = []
   for (const file of files) {
@@ -541,6 +572,16 @@ const processSend = async (
     }
   }
 
+  if (!isPrivate && conversationStore.current.inbox_channel === INSTAGRAM_CHANNEL) {
+    if (!isInstagramWindowOpen(conversationStore.current)) {
+      emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+        variant: 'destructive',
+        description: t('conversation.instagram.error.windowClosed')
+      })
+      return
+    }
+  }
+
   if (!isPrivate && conversationStore.current.inbox_channel === 'email') {
     // Require at least one recipient in `to`.
     if (!to.value.trim()) {
@@ -610,10 +651,14 @@ const processSend = async (
 
     const isWhatsAppReply =
       !isPrivate && conversationStore.current.inbox_channel === WHATSAPP_CHANNEL
+    const isInstagramReply =
+      !isPrivate && conversationStore.current.inbox_channel === INSTAGRAM_CHANNEL
     const parts =
       isWhatsAppReply && mediaFiles.value.length
         ? buildWhatsAppReplyParts(savedContent, mediaFiles.value)
-        : [{ content: savedContent, attachments: mediaFiles.value }]
+        : isInstagramReply && mediaFiles.value.length
+          ? buildInstagramReplyParts(savedContent, hasTextContent.value, mediaFiles.value)
+          : [{ content: savedContent, attachments: mediaFiles.value }]
 
     tempUUIDs = parts.map((part, i) =>
       conversationStore.addPendingMessage(

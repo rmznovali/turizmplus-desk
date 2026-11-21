@@ -202,6 +202,7 @@
       class="mt-2"
       :isFullscreen="isFullscreen"
       :isWhatsApp="isWhatsAppReply"
+      :isInstagram="isInstagramReply"
       :showWhatsAppTemplate="isWhatsAppReply"
       :handleFileUpload="handleFileUpload"
       :isSending="isSending"
@@ -232,6 +233,7 @@ import Editor from '@main/components/editor/ConversationEditor.vue'
 import { hasInlineImage, hasPendingInlineUpload } from '@main/composables/useInlineImageUpload'
 import { useConversationStore } from '@main/stores/conversation'
 import { WHATSAPP_CHANNEL } from '@main/features/conversation/whatsappTemplate'
+import { INSTAGRAM_CHANNEL } from '@main/features/conversation/instagramWindow'
 import { useIsComposerCramped } from '@main/composables/useIsComposerCramped'
 import { Input } from '@shared-ui/components/ui/input'
 import { Button } from '@shared-ui/components/ui/button'
@@ -375,6 +377,11 @@ const conversationStore = useConversationStore()
 const isWhatsAppReply = computed(
   () =>
     conversationStore.current?.inbox_channel === WHATSAPP_CHANNEL &&
+    messageType.value !== 'private_note'
+)
+const isInstagramReply = computed(
+  () =>
+    conversationStore.current?.inbox_channel === INSTAGRAM_CHANNEL &&
     messageType.value !== 'private_note'
 )
 const isCramped = useIsComposerCramped()
