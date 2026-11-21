@@ -91,6 +91,7 @@ SELECT
             '1970-01-01'::TIMESTAMPTZ
         )
         AND (meta IS NULL OR NOT COALESCE((meta->>'continuity_email')::boolean, false))
+        AND NOT COALESCE((meta->>'instagram_app_reply')::boolean, false)
         LIMIT 10
     ) t
     ) as unread_message_count,

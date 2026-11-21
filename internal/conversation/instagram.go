@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -38,7 +39,7 @@ const instagramReplyGroupKey = "instagram_reply_group"
 const InstagramAppReplyMetaKey = "instagram_app_reply"
 
 // instagramReplyAfterRead is a test seam, run once RecordInstagramAppReply holds the conversation lock.
-var instagramReplyAfterRead func()
+var instagramReplyAfterRead atomic.Pointer[func()]
 
 // RecordInstagramAppReply stores a reply sent from the Instagram phone app as a sent team reply. It never enters the send queue.
 // sentAt is when Instagram says the reply was sent: a reply stored after a retry keeps its place in the thread. Zero means now.
@@ -71,8 +72,8 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 		m.lo.Error("error reading the conversation before an instagram app reply", "conversation_id", msg.ConversationID, "error", err)
 		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
-	if instagramReplyAfterRead != nil {
-		instagramReplyAfterRead()
+	if hook := instagramReplyAfterRead.Load(); hook != nil {
+		(*hook)()
 	}
 	inlineUUIDs, err := m.InsertMessageTx(tx, &msg)
 	if err != nil {
