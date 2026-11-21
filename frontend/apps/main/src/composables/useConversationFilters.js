@@ -131,7 +131,8 @@ export function useConversationFilters () {
             operators: FIELD_OPERATORS.SELECT,
             options: [
                 { label: t('globals.terms.email'), value: 'email' },
-                { label: t('globals.terms.liveChat'), value: 'livechat' }
+                { label: t('globals.terms.liveChat'), value: 'livechat' },
+                { label: t('globals.terms.instagram'), value: 'instagram' }
             ],
             model: 'inboxes'
         }

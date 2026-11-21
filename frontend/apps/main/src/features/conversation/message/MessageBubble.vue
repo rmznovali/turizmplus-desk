@@ -12,8 +12,11 @@
           {{ avatarFallback }}
         </AvatarFallback>
       </Avatar>
+      <p v-if="isInstagramAppReply" class="text-muted-foreground text-sm font-medium">
+        {{ t('conversation.instagram.sentFromApp') }}
+      </p>
       <router-link
-        v-if="!isOutgoing"
+        v-else-if="!isOutgoing"
         :to="{ name: 'contact-detail', params: { id: message.author?.id } }"
         :class="AUTHOR_LINK_CLASS"
       >
@@ -99,6 +102,12 @@
               class="mb-1 text-muted-foreground italic text-sm"
             >
               {{ t('conversation.whatsapp.unsupportedMessage') }}
+            </div>
+            <div
+              v-else-if="message.meta?.ig_unsupported"
+              class="mb-1 text-muted-foreground italic text-sm"
+            >
+              {{ t('conversation.instagram.unsupportedMessage') }}
             </div>
             <div
               v-else
@@ -371,6 +380,7 @@ const deleteNote = () => {
 }
 
 const isSystemUser = computed(() => props.message.author?.email === 'System')
+const isInstagramAppReply = computed(() => !!props.message.meta?.instagram_app_reply)
 const isAIAssistant = computed(() => props.message.author?.type === 'ai_assistant')
 const canManageUsers = computed(
   () => !isSystemUser.value && !isAIAssistant.value && userStore.can('users:manage')

@@ -53,3 +53,17 @@ describe('getMessageDeliveryStatus', () => {
     ).toBeNull()
   })
 })
+
+describe('getMessageDeliveryStatus instagram', () => {
+  it('shows read for instagram from provider status', () => {
+    const msg = { status: 'sent', meta: { provider_status: 'read' } }
+    expect(getMessageDeliveryStatus(msg, 'outgoing', { inbox_channel: 'instagram' })).toBe('read')
+  })
+  it('shows sent for instagram without provider status', () => {
+    expect(
+      getMessageDeliveryStatus({ status: 'sent', meta: {} }, 'outgoing', {
+        inbox_channel: 'instagram'
+      })
+    ).toBe('sent')
+  })
+})
