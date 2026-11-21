@@ -381,6 +381,7 @@ func main() {
 	helpCenterCacheOpts.Logger = log.New(helpCenterCacheLogWriter{lo: app.lo}, "", 0)
 
 	waClient.SetAuthErrorHook(makeWhatsAppAuthErrorHook(app))
+	igClient.SetAuthErrorHook(makeInstagramAuthErrorHook(app))
 	if err := ensureWhatsAppIngester(app); err != nil {
 		app.lo.Error("error starting whatsapp ingester, inbound whatsapp messages will not be processed", "error", err)
 	}
@@ -394,6 +395,7 @@ func main() {
 	go conversation.Run(ctx, messageIncomingQWorkers, messageOutgoingQWorkers, messageOutgoingScanInterval)
 
 	go whatsappTemplateSyncWorker(ctx, app)
+	go instagramTokenRefreshWorker(ctx, app)
 
 	g := fastglue.NewGlue()
 	g.SetContext(app)
