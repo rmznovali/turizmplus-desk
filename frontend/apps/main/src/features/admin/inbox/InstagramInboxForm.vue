@@ -13,7 +13,7 @@
         <div class="text-muted-foreground">{{ $t('admin.inbox.instagram.account') }}</div>
         <div>@{{ initialValues?.config?.username }}</div>
       </div>
-      <div v-if="tokenExpiresAt">
+      <div v-if="showTokenExpiry">
         <div class="text-muted-foreground">{{ $t('admin.inbox.instagram.tokenExpires') }}</div>
         <div>{{ tokenExpiresAt }}</div>
       </div>
@@ -137,6 +137,14 @@ const tokenExpiresAt = computed(() => {
   const at = props.initialValues?.config?.token_expires_at
   return at ? formatFullTimestamp(new Date(at)) : ''
 })
+
+// The renewal date means nothing while the connection is broken or the inbox is off.
+const showTokenExpiry = computed(
+  () =>
+    !!tokenExpiresAt.value &&
+    !props.initialValues?.token_invalid &&
+    props.initialValues?.enabled !== false
+)
 
 const form = useForm({
   validationSchema: computed(() => toTypedSchema(createFormSchema(t))),

@@ -7,10 +7,20 @@
       :class="isOutgoing ? 'lg:pr-10' : 'lg:pl-10'"
     >
       <Avatar class="w-7 h-7 text-xs lg:hidden" :class="{ 'order-last': isOutgoing }">
-        <AvatarImage :src="getAvatar" />
-        <AvatarFallback class="font-medium">
-          {{ avatarFallback }}
+        <AvatarFallback v-if="isInstagramAppReply">
+          <InstagramIcon class="size-4" />
         </AvatarFallback>
+        <template v-else>
+          <AvatarFallback v-if="isInstagramAppReply">
+            <InstagramIcon class="size-4" />
+          </AvatarFallback>
+          <template v-else>
+            <AvatarImage :src="getAvatar" />
+            <AvatarFallback class="font-medium">
+              {{ avatarFallback }}
+            </AvatarFallback>
+          </template>
+        </template>
       </Avatar>
       <p v-if="isInstagramAppReply" class="text-muted-foreground text-sm font-medium">
         {{ t('conversation.instagram.sentFromApp') }}
@@ -49,10 +59,15 @@
         aria-hidden="true"
       >
         <Avatar v-if="!groupWithPrev" class="size-8">
-          <AvatarImage :src="getAvatar" />
-          <AvatarFallback class="font-medium">
-            {{ avatarFallback }}
+          <AvatarFallback v-if="isInstagramAppReply">
+            <InstagramIcon class="size-4" />
           </AvatarFallback>
+          <template v-else>
+            <AvatarImage :src="getAvatar" />
+            <AvatarFallback class="font-medium">
+              {{ avatarFallback }}
+            </AvatarFallback>
+          </template>
         </Avatar>
       </div>
       <div
@@ -313,6 +328,7 @@ import { formatMessageTimestamp, formatFullTimestamp } from '@shared-ui/utils/da
 import { Avatar, AvatarFallback, AvatarImage } from '@shared-ui/components/ui/avatar'
 import { Letter } from 'vue-letter'
 import { allowedCssProperties } from 'lettersanitizer'
+import InstagramIcon from '@main/components/icons/InstagramIcon.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import BubbleAttachmentPreview from '@main/features/conversation/message/attachment/BubbleAttachmentPreview.vue'
 import MessageEnvelope from './MessageEnvelope.vue'

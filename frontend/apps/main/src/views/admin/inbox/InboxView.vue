@@ -74,6 +74,10 @@
             {{ $t('globals.terms.learnMore') }}
           </a>
         </div>
+        <div class="space-y-1">
+          <p class="text-sm font-medium text-foreground">{{ $t('globals.terms.instagram') }}</p>
+          <p class="ui-description">{{ $t('admin.inbox.instagram.help') }}</p>
+        </div>
       </div>
     </template>
   </AdminSplitLayout>
