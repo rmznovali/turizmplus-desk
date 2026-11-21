@@ -198,3 +198,47 @@ func (m *Manager) InstagramSeenTarget(uuid string, userID int, messageUUID strin
 	}
 	return row.InboxID, igsid, nil
 }
+
+// queueInstagramParts queues a long Instagram reply whole or not at all. The first message is the one returned, and the echo id belongs to it alone.
+func (m *Manager) queueInstagramParts(message models.Message, extraParts []string, metaMap map[string]any) (models.Message, error) {
+	delete(metaMap, "echo_id")
+	extraMeta, err := json.Marshal(metaMap)
+	if err != nil {
+		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	batch := []*models.Message{&message}
+	for _, part := range extraParts {
+		next := message
+		next.ID, next.UUID, next.Content, next.Meta = 0, "", part, extraMeta
+		batch = append(batch, &next)
+	}
+	if err := m.insertMessages(batch); err != nil {
+		return models.Message{}, err
+	}
+	return message, nil
+}
+
+// insertMessages inserts the messages in one transaction. The post-commit effects run only once it has committed.
+func (m *Manager) insertMessages(messages []*models.Message) error {
+	tx, err := m.db.Beginx()
+	if err != nil {
+		m.lo.Error("error beginning message insert transaction", "error", err)
+		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	defer tx.Rollback()
+
+	inlineUUIDs := make([][]string, len(messages))
+	for i, msg := range messages {
+		if inlineUUIDs[i], err = m.InsertMessageTx(tx, msg); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		m.lo.Error("error committing message insert transaction", "error", err)
+		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	for i, msg := range messages {
+		m.AfterMessageInsert(msg, inlineUUIDs[i])
+	}
+	return nil
+}
