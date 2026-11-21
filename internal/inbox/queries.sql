@@ -44,6 +44,9 @@ UPDATE inboxes
 SET config = $2, updated_at = NOW()
 WHERE id = $1 AND deleted_at IS NULL;
 
+-- name: lock-inbox-config
+SELECT config FROM inboxes WHERE id = $1 AND deleted_at IS NULL FOR UPDATE;
+
 -- name: delete-inbox-email-addresses
 DELETE FROM inbox_email_addresses
 WHERE inbox_id = $1 AND (NOT (LOWER(email) = ANY($2)) OR (kind = 'primary' AND LOWER(email) != $3));

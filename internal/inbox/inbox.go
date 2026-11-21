@@ -137,6 +137,7 @@ type queries struct {
 	InsertInbox            *sqlx.Stmt `query:"insert-inbox"`
 	UpdateConfig           *sqlx.Stmt `query:"update-config"`
 	LockInbox              *sqlx.Stmt `query:"lock-inbox"`
+	LockInboxConfig        *sqlx.Stmt `query:"lock-inbox-config"`
 	ResetAliasVerification *sqlx.Stmt `query:"reset-alias-verification"`
 	DeleteAddresses        *sqlx.Stmt `query:"delete-inbox-email-addresses"`
 	InsertAddress          *sqlx.Stmt `query:"insert-inbox-email-address"`
@@ -755,7 +756,7 @@ func (m *Manager) UpdateConfigWith(id int, fn func(current json.RawMessage) (jso
 	}
 	defer tx.Rollback()
 	var current json.RawMessage
-	if err := tx.Get(&current, `SELECT config FROM inboxes WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id); err != nil {
+	if err := tx.Stmtx(m.queries.LockInboxConfig).Get(&current, id); err != nil {
 		return false, fmt.Errorf("locking inbox: %w", err)
 	}
 	decrypted, err := m.decryptInboxConfig(current)
@@ -770,7 +771,7 @@ func (m *Manager) UpdateConfigWith(id int, fn func(current json.RawMessage) (jso
 	if err != nil {
 		return false, fmt.Errorf("encrypting inbox config: %w", err)
 	}
-	if _, err := tx.Exec(`UPDATE inboxes SET config = $2, updated_at = NOW() WHERE id = $1`, id, encrypted); err != nil {
+	if _, err := tx.Stmtx(m.queries.UpdateConfig).Exec(id, encrypted); err != nil {
 		return false, fmt.Errorf("updating inbox config: %w", err)
 	}
 	return true, tx.Commit()
