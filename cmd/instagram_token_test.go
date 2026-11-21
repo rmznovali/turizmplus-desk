@@ -121,3 +121,22 @@ func TestInstagramAuthErrorHookFlagsMatchingInbox(t *testing.T) {
 		t.Fatal("other inbox flagged")
 	}
 }
+
+// A refresh answer with no usable expiry must not overwrite the key or make the inbox look expired.
+func TestRefreshInstagramTokensKeepsOldKeyWithoutExpiry(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	noExpiry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"LONG3","token_type":"bearer"}`))
+	}))
+	defer noExpiry.Close()
+	app.instagramClient.SetBaseURL(noExpiry.URL)
+	expires := time.Now().Add(5 * 24 * time.Hour).Truncate(time.Second)
+	id := seedInstagramInboxExpiring(t, app, "1001", "OLD1", expires)
+	reloads := 0
+	refreshInstagramTokens(t.Context(), app, func(int) error { reloads++; return nil })
+	c := storedInstagramConfig(t, app, id)
+	if c.AccessToken != "OLD1" || !c.TokenExpiresAt.Equal(expires) || reloads != 0 {
+		t.Fatalf("config=%+v reloads=%d", c, reloads)
+	}
+}

@@ -79,6 +79,12 @@ func refreshInstagramTokens(ctx context.Context, app *App, reload func(int) erro
 			continue
 		}
 
+		// A refresh answer without a usable expiry would make the inbox look expired. Keep the old key.
+		if !token.ExpiresAt.After(time.Now()) {
+			app.lo.Warn("instagram key renewal returned no usable expiry, keeping the old key", "inbox_id", rec.ID)
+			continue
+		}
+
 		// Keep any other stored fields as they are.
 		var stored map[string]any
 		if err := json.Unmarshal(rec.Config, &stored); err != nil {
@@ -123,7 +129,7 @@ func makeInstagramAuthErrorHook(app *App) func(acc instagram.Account) {
 			if err := json.Unmarshal(rec.Config, &cfg); err != nil || cfg.InstagramID != acc.InstagramID {
 				continue
 			}
-			flagInstagramInbox(app, rec.ID, "instagram key rejected by meta, sends and media downloads will fail until the account is reconnected")
+			flagInstagramInbox(app, rec.ID, "instagram key rejected by meta, sends will fail until the account is reconnected")
 			return
 		}
 	}
