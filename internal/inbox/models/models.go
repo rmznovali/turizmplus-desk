@@ -188,7 +188,7 @@ func (m *Inbox) ClearPasswords() error {
 		if m.Secret.Valid && m.Secret.String != "" {
 			m.Secret = null.StringFrom(strings.Repeat(stringutil.PasswordDummy, 10))
 		}
-	case "whatsapp":
+	case "whatsapp", "instagram":
 		var cfg map[string]any
 		if err := json.Unmarshal(m.Config, &cfg); err != nil {
 			return err
@@ -198,19 +198,6 @@ func (m *Inbox) ClearPasswords() error {
 			if v, ok := cfg[field].(string); ok && v != "" {
 				cfg[field] = dummy
 			}
-		}
-		cleared, err := json.Marshal(cfg)
-		if err != nil {
-			return err
-		}
-		m.Config = cleared
-	case "instagram":
-		var cfg map[string]any
-		if err := json.Unmarshal(m.Config, &cfg); err != nil {
-			return err
-		}
-		if v, ok := cfg["access_token"].(string); ok && v != "" {
-			cfg["access_token"] = strings.Repeat(stringutil.PasswordDummy, 10)
 		}
 		cleared, err := json.Marshal(cfg)
 		if err != nil {
