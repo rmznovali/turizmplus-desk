@@ -36,7 +36,7 @@
   "activityLog.rolePermissionsAdded": "{actorEmail} ({actorId}) tilføjede tilladelse(r) {permissions} til rollen {roleName} ({roleId})",
   "activityLog.rolePermissionsChanged": "{actorEmail} ({actorId}) fjernede tilladelse(r) {removed} og tilføjede tilladelse(r) {added} til rollen {roleName} ({roleId})",
   "activityLog.rolePermissionsRemoved": "{actorEmail} ({actorId}) fjernede tilladelse(r) {permissions} fra rollen {roleName} ({roleId})",
-  "admin.agent.apiKey.description": "Generér API-nøgler til denne agent for at tilgå libredesk programmatisk.",
+  "admin.agent.apiKey.description": "Generér API-nøgler til denne agent for at tilgå TurizmPlus Desk programmatisk.",
   "admin.agent.apiKey.noKey": "Ingen API-nøgle genereret til denne agent.",
   "admin.agent.apiKey.warningMessage": "Denne hemmelighed vises kun én gang. Sørg for at kopiere den nu.",
   "admin.agent.deleteConfirmation": "Dette vil permanent slette agenten. Overvej i stedet at deaktivere kontoen.",

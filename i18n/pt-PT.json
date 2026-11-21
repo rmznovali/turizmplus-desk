@@ -45,7 +45,7 @@
   "activityLog.rolePermissionsAdded": "{actorEmail} ({actorId}) adicionou permissão(ões) {permissions} ao cargo {roleName} ({roleId})",
   "activityLog.rolePermissionsChanged": "{actorEmail} ({actorId}) removeu permissão(ões) {removed} e adicionou permissão(ões) {added} ao cargo {roleName} ({roleId})",
   "activityLog.rolePermissionsRemoved": "{actorEmail} ({actorId}) removeu(s) permissão(ões) {permissions} do cargo {roleName} ({roleId})",
-  "admin.agent.apiKey.description": "Gerar chaves de API para este agente acessar libredesk programaticamente.",
+  "admin.agent.apiKey.description": "Gerar chaves de API para este agente acessar TurizmPlus Desk programaticamente.",
   "admin.agent.apiKey.noKey": "Nenhuma chave de API foi gerada para este agente.",
   "admin.agent.apiKey.warningMessage": "Este segredo será mostrado apenas uma vez. Certifique-se de copiá-lo agora.",
   "admin.agent.deleteConfirmation": "Isso excluirá permanentemente o agente. Considere desabilitar a conta.",

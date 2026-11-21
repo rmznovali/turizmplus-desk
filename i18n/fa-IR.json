@@ -36,7 +36,7 @@
   "activityLog.rolePermissionsAdded": "{actorEmail} ({actorId}) مجوز(های) {permissions} را به نقش {roleName} ({roleId}) اضافه کرد",
   "activityLog.rolePermissionsChanged": "{actorEmail} ({actorId}) مجوز(های) {removed} را حذف و مجوز(های) {added} را به نقش {roleName} ({roleId}) اضافه کرد",
   "activityLog.rolePermissionsRemoved": "{actorEmail} ({actorId}) مجوز(های) {permissions} را از نقش {roleName} ({roleId}) حذف کرد",
-  "admin.agent.apiKey.description": "کلیدهای API برای این نماینده تولید کنید تا به صورت برنامه‌نویسی به libredesk دسترسی داشته باشد.",
+  "admin.agent.apiKey.description": "کلیدهای API برای این نماینده تولید کنید تا به صورت برنامه‌نویسی به TurizmPlus Desk دسترسی داشته باشد.",
   "admin.agent.apiKey.noKey": "هیچ کلید API برای این نماینده تولید نشده است.",
   "admin.agent.apiKey.warningMessage": "این رمز فقط یک بار نمایش داده می‌شود. مطمئن شوید که الان آن را کپی کنید.",
   "admin.agent.deleteConfirmation": "این نماینده به طور دائم حذف خواهد شد. به جای آن حساب را غیرفعال کنید.",
