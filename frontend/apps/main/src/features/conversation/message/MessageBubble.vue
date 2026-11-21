@@ -11,15 +11,10 @@
           <InstagramIcon class="size-4" />
         </AvatarFallback>
         <template v-else>
-          <AvatarFallback v-if="isInstagramAppReply">
-            <InstagramIcon class="size-4" />
+          <AvatarImage :src="getAvatar" />
+          <AvatarFallback class="font-medium">
+            {{ avatarFallback }}
           </AvatarFallback>
-          <template v-else>
-            <AvatarImage :src="getAvatar" />
-            <AvatarFallback class="font-medium">
-              {{ avatarFallback }}
-            </AvatarFallback>
-          </template>
         </template>
       </Avatar>
       <p v-if="isInstagramAppReply" class="text-muted-foreground text-sm font-medium">

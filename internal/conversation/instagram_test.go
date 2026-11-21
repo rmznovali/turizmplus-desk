@@ -200,7 +200,6 @@ func TestQueueInstagramReply(t *testing.T) {
 	}{
 		{"window closed", `UPDATE conversations SET last_inbound_at = NOW() - INTERVAL '25 hours'`, "Hi", nil, "conversation.instagram.error.windowClosed"},
 		{"two photos", "", "", []mmodels.Media{{Filename: "a.png", ContentType: "image/png", Size: 10}, {Filename: "b.png", ContentType: "image/png", Size: 10}}, "conversation.instagram.error.oneAttachment"},
-		{"pdf", "", "", []mmodels.Media{{Filename: "a.pdf", ContentType: "application/pdf", Size: 10}}, "conversation.instagram.error.imageOnly"},
 		{"text with photo", "", "Hi", []mmodels.Media{{Filename: "a.png", ContentType: "image/png", Size: 10}}, "conversation.instagram.error.textWithImage"},
 		{"blank", "", "<p> </p>", nil, "globals.messages.messageOrAttachmentRequired"},
 	} {
@@ -215,9 +214,15 @@ func TestQueueInstagramReply(t *testing.T) {
 			}
 		})
 	}
+	t.Run("pdf names the file", func(t *testing.T) {
+		_, err := queueIG(m, conv, []mmodels.Media{{Filename: "menu.pdf", ContentType: "application/pdf", Size: 10}}, "")
+		if err == nil || !strings.Contains(err.Error(), "menu.pdf") || strings.Contains(err.Error(), "{") {
+			t.Fatalf("got %v", err)
+		}
+	})
 	t.Run("too large photo", func(t *testing.T) {
-		_, err := queueIG(m, conv, []mmodels.Media{{Filename: "a.png", ContentType: "image/png", Size: instagramMaxImageBytes + 1}}, "")
-		if err == nil || !strings.Contains(err.Error(), "8 MB") {
+		_, err := queueIG(m, conv, []mmodels.Media{{Filename: "big.png", ContentType: "image/png", Size: instagramMaxImageBytes + 1}}, "")
+		if err == nil || !strings.Contains(err.Error(), "8 MB") || !strings.Contains(err.Error(), "big.png") || strings.Contains(err.Error(), "{") {
 			t.Fatalf("got %v", err)
 		}
 	})

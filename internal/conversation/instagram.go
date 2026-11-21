@@ -165,10 +165,10 @@ func (m *Manager) prepareInstagramOutbound(inboxRecord imodels.Inbox, conversati
 	}
 	for _, md := range media {
 		if !slices.Contains(instagramImageTypes, strings.ToLower(md.ContentType)) {
-			return nil, envelope.NewError(envelope.InputError, m.i18n.T("conversation.instagram.error.imageOnly"), nil)
+			return nil, envelope.NewError(envelope.InputError, m.i18n.Ts("conversation.instagram.error.imageOnly", "name", md.Filename), nil)
 		}
 		if md.Size > instagramMaxImageBytes {
-			return nil, envelope.NewError(envelope.InputError, m.i18n.Ts("conversation.instagram.error.imageTooLarge", "size", strconv.Itoa(instagramMaxImageBytes/(1024*1024))), nil)
+			return nil, envelope.NewError(envelope.InputError, m.i18n.Ts("conversation.instagram.error.imageTooLarge", "name", md.Filename, "size", strconv.Itoa(instagramMaxImageBytes/(1024*1024))), nil)
 		}
 		if text != "" {
 			return nil, envelope.NewError(envelope.InputError, m.i18n.T("conversation.instagram.error.textWithImage"), nil)
