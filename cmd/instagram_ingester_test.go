@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"testing"
 	"time"
@@ -184,10 +185,18 @@ func TestInstagramIngesterStartsForInstagramInbox(t *testing.T) {
 func TestInstagramHandleDropsUnusableJobs(t *testing.T) {
 	app, _, _, _ := newInstagramTestApp(t)
 	h := (&InstagramIngester{}).handle(app)
-	for _, payload := range []string{"not json", `{"body":"\"x\""}`} {
-		if err := h(t.Context(), []byte(payload)); err != nil {
-			t.Fatalf("%q: %v", payload, err)
-		}
+	if err := h(t.Context(), []byte("not json")); err != nil {
+		t.Fatalf("undecodable job: %v", err)
+	}
+}
+
+// An unparseable webhook body can never succeed, so it must go to the dead-letter stream, not vanish.
+func TestInstagramHandleDeadLettersUnparseablePayload(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	h := (&InstagramIngester{}).handle(app)
+	err := h(t.Context(), []byte(`{"body":"\"x\""}`))
+	if !errors.Is(err, streamqueue.ErrPermanent) {
+		t.Fatalf("err = %v, want streamqueue.ErrPermanent", err)
 	}
 }
 

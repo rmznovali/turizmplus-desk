@@ -17,6 +17,8 @@ const (
 	instagramConsumer    = "ingester"
 
 	// Short so an errInstagramEchoPending retry lands fast. A reclaim during a long media download is safe: the guest lock and dedupe make the delivery idempotent.
+	// A download slower than this gets reclaimed, and the reclaimed delivery waits on the guest lock, stalling other reclaims until the download ends. Correctness holds.
+	// That safety relies on TurizmPlus Desk running as ONE process: the keyed locks are in memory, like upstream WhatsApp.
 	instagramReclaimMinIdle = time.Minute
 	instagramEnqueueTimeout = 5 * time.Second
 )
@@ -66,7 +68,7 @@ func (i *InstagramIngester) Enqueue(body []byte) error {
 	return i.queue.Enqueue(ctx, data)
 }
 
-// handle returns nil for an unparseable job so it is dropped rather than retried forever. A processing error keeps the entry pending for retry.
+// handle returns nil for an undecodable job so it is dropped. An unparseable webhook body is dead-lettered at once, since a retry can never fix it. Any other processing error keeps the entry pending for retry.
 func (i *InstagramIngester) handle(app *App) streamqueue.Handler {
 	return func(ctx context.Context, payload []byte) error {
 		var job instagramJob
@@ -76,8 +78,8 @@ func (i *InstagramIngester) handle(app *App) streamqueue.Handler {
 		}
 		parsed, err := instagram.ParsePayload(job.Body)
 		if err != nil {
-			app.lo.Error("error parsing instagram webhook payload from stream, dropping", "error", err)
-			return nil
+			app.lo.Error("error parsing instagram webhook payload from stream, dead-lettering", "error", err)
+			return fmt.Errorf("parsing instagram webhook payload: %w: %w", err, streamqueue.ErrPermanent)
 		}
 		return processInstagramPayload(ctx, app, parsed)
 	}

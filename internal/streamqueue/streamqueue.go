@@ -34,6 +34,9 @@ const (
 // Handler processes one entry. A non-nil error leaves the entry pending for retry, nil acknowledges it.
 type Handler func(ctx context.Context, payload []byte) error
 
+// ErrPermanent, wrapped in a handler's error, marks an entry that can never succeed. It is dead-lettered at once instead of retried.
+var ErrPermanent = errors.New("streamqueue: permanent failure")
+
 type lastAttemptKey struct{}
 
 // IsLastAttempt reports whether this delivery is the final one before the entry is dead-lettered, so a handler can store a degraded result instead of failing.
@@ -266,22 +269,27 @@ func (q *Queue) deadLetter(ids []string) {
 		return
 	}
 	for _, msg := range msgs {
-		if err := q.rd.XAdd(q.ctx, &redis.XAddArgs{
-			Stream: q.deadStream,
-			Values: map[string]any{payloadField: msg.Values[payloadField], origIDField: msg.ID},
-		}).Err(); err != nil {
-			q.lo.Error("error moving entry to dead-letter stream", "stream", q.stream, "dead_stream", q.deadStream, "id", msg.ID, "error", err)
-			continue
-		}
-		if err := q.rd.XAck(q.ctx, q.stream, q.group, msg.ID).Err(); err == nil {
-			q.rd.XDel(q.ctx, q.stream, msg.ID)
-		}
-		q.lo.Error("stream entry dead-lettered, check and fix the issue", "stream", q.stream, "dead_stream", q.deadStream, "id", msg.ID, "max_attempts", q.maxAttempts)
+		q.moveToDead(msg)
 	}
 	deadLetterLen := q.rd.XLen(q.ctx, q.deadStream).Val()
 	if deadLetterLen > deadLetterWarnThresh {
 		q.lo.Warn("DEAD-LETTER QUEUE OVERFLOW - ENTRIES CONSUMING REDIS MEMORY", "stream", q.stream, "dead_stream", q.deadStream, "dead_letter_count", deadLetterLen, "threshold", deadLetterWarnThresh)
 	}
+}
+
+// moveToDead copies one entry to the dead-letter stream and releases it from the main stream.
+func (q *Queue) moveToDead(msg redis.XMessage) {
+	if err := q.rd.XAdd(q.ctx, &redis.XAddArgs{
+		Stream: q.deadStream,
+		Values: map[string]any{payloadField: msg.Values[payloadField], origIDField: msg.ID},
+	}).Err(); err != nil {
+		q.lo.Error("error moving entry to dead-letter stream", "stream", q.stream, "dead_stream", q.deadStream, "id", msg.ID, "error", err)
+		return
+	}
+	if err := q.rd.XAck(q.ctx, q.stream, q.group, msg.ID).Err(); err == nil {
+		q.rd.XDel(q.ctx, q.stream, msg.ID)
+	}
+	q.lo.Error("stream entry dead-lettered, check and fix the issue", "stream", q.stream, "dead_stream", q.deadStream, "id", msg.ID, "max_attempts", q.maxAttempts)
 }
 
 func (q *Queue) process(consumer string, msg redis.XMessage, attempt int) {
@@ -291,6 +299,11 @@ func (q *Queue) process(consumer string, msg redis.XMessage, attempt int) {
 		ctx = WithLastAttempt(ctx)
 	}
 	if err := q.invoke(ctx, []byte(payload)); err != nil {
+		if errors.Is(err, ErrPermanent) {
+			q.lo.Error("stream handler reported a permanent failure", "stream", q.stream, "id", msg.ID, "error", err)
+			q.moveToDead(msg)
+			return
+		}
 		q.lo.Warn("stream handler failed, entry left pending for retry", "stream", q.stream, "consumer", consumer, "id", msg.ID, "error", err)
 		return
 	}

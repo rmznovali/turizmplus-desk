@@ -3,6 +3,7 @@ package streamqueue
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -125,6 +126,36 @@ func TestQueueDeadLettersAfterMaxAttempts(t *testing.T) {
 	}
 	if deadLen != 1 {
 		t.Fatalf("dead-letter stream length = %d, want 1", deadLen)
+	}
+}
+
+func TestQueueDeadLettersPermanentErrorImmediately(t *testing.T) {
+	mr := miniredis.RunT(t)
+	var attempts int64
+	q := testQueue(t, mr, Opts{
+		Workers: 1,
+		Handler: func(_ context.Context, _ []byte) error {
+			atomic.AddInt64(&attempts, 1)
+			return fmt.Errorf("bad payload: %w", ErrPermanent)
+		},
+	})
+	if err := q.Enqueue(context.Background(), []byte("poison")); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	q.process("w0", readOne(t, q, "w0"), 1)
+
+	if c := pendingCount(t, q); c != 0 {
+		t.Fatalf("pending = %d, want 0", c)
+	}
+	if n := atomic.LoadInt64(&attempts); n != 1 {
+		t.Fatalf("handler ran %d times, want 1", n)
+	}
+	if n, _ := q.rd.XLen(context.Background(), q.deadStream).Result(); n != 1 {
+		t.Fatalf("dead-letter stream length = %d, want 1", n)
+	}
+	if n, _ := q.rd.XLen(context.Background(), q.stream).Result(); n != 0 {
+		t.Fatalf("main stream length = %d, want 0", n)
 	}
 }
 
