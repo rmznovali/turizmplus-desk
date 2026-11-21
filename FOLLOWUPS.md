@@ -9,5 +9,9 @@ Open items from the rename to TurizmPlus Desk (2026-11-21).
 - **Help links:** admin help links still point to docs.libredesk.io. They are still correct docs.
 - **Missing vs TourX Chats:** one company per install, no AI tools for villa search, prices or offers yet.
 - **Old test failures (also fail on untouched Libredesk, 2026-11-21):** `TestNormalizeTimezoneFallsBackToUTC` fails on macOS, probably because the Mac file system ignores case in time zone names. 16 frontend tests in `useClearBlockedSelfAssignee`, `useNewConversationDraft` and `ConversationDetailView` fail on Node 26 with `localStorage` undefined.
-- **Instagram avatars:** guest avatars are not fetched (Libredesk has no set-avatar-from-URL helper).
-- **Instagram live check:** live check with a real account and the owner's Meta app (App Review, Advanced Access) is pending.
+
+## Instagram channel (2026-11-21)
+
+- New feature: fetch guest profile pictures (needs a set-avatar-from-URL helper).
+- New feature: safe to run more than one Desk server (unique index on incoming source_id / instagram_id; today the Desk, like upstream Libredesk, runs as one process).
+- Owner check with a real Instagram account and the Meta app: photo send body (`attachment` vs `attachments`), shared post (`share` + `ig_post`), story payloads, read receipts, token renewal, Continue-with-Instagram round trip.
