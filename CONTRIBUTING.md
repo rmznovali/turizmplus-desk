@@ -32,3 +32,4 @@ Database migrations run in semver order after the last recorded one, so a fork m
 
 * Building on an upstream pre-release such as `v2.10.0-rc.3`: name the migration `v2.10.0-rc.3.tp.1`, then `.tp.2`, and so on.
 * Building on an upstream release `vX.Y.Z`: use `vX.Y.(Z+1)-tp.N`.
+* If an upstream migration ships that sorts below a fork migration already applied (for example `vX.Y.Z-rc.N` sorts below `vX.Y.Z-tp.N`), it would be skipped: re-add it as a new fork migration.
