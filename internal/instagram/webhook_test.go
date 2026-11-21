@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -81,8 +82,11 @@ func TestEventsSkipsDeleted(t *testing.T) {
 }
 
 func TestParsePayloadRejectsOtherObjects(t *testing.T) {
-	if _, err := ParsePayload([]byte(`{"object":"page","entry":[]}`)); err == nil {
-		t.Fatal("expected error")
+	if _, err := ParsePayload([]byte(`{"object":"page","entry":[]}`)); !errors.Is(err, ErrNotInstagram) {
+		t.Fatalf("got %v, want ErrNotInstagram", err)
+	}
+	if _, err := ParsePayload([]byte(`{"object":"instagram","entry":"x"}`)); err == nil || errors.Is(err, ErrNotInstagram) {
+		t.Fatalf("got %v, want a parse error", err)
 	}
 	if _, err := ParsePayload([]byte(`{`)); err == nil {
 		t.Fatal("expected error for invalid json")

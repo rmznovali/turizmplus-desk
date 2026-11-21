@@ -269,7 +269,9 @@ func (q *Queue) deadLetter(ids []string) {
 		return
 	}
 	for _, msg := range msgs {
-		q.moveToDead(msg)
+		if q.moveToDead(msg) {
+			q.lo.Error("stream entry dead-lettered, check and fix the issue", "stream", q.stream, "dead_stream", q.deadStream, "id", msg.ID, "max_attempts", q.maxAttempts)
+		}
 	}
 	deadLetterLen := q.rd.XLen(q.ctx, q.deadStream).Val()
 	if deadLetterLen > deadLetterWarnThresh {
@@ -277,19 +279,19 @@ func (q *Queue) deadLetter(ids []string) {
 	}
 }
 
-// moveToDead copies one entry to the dead-letter stream and releases it from the main stream.
-func (q *Queue) moveToDead(msg redis.XMessage) {
+// moveToDead copies one entry to the dead-letter stream and releases it from the main stream. It logs only a failure and reports whether the entry moved.
+func (q *Queue) moveToDead(msg redis.XMessage) bool {
 	if err := q.rd.XAdd(q.ctx, &redis.XAddArgs{
 		Stream: q.deadStream,
 		Values: map[string]any{payloadField: msg.Values[payloadField], origIDField: msg.ID},
 	}).Err(); err != nil {
 		q.lo.Error("error moving entry to dead-letter stream", "stream", q.stream, "dead_stream", q.deadStream, "id", msg.ID, "error", err)
-		return
+		return false
 	}
 	if err := q.rd.XAck(q.ctx, q.stream, q.group, msg.ID).Err(); err == nil {
 		q.rd.XDel(q.ctx, q.stream, msg.ID)
 	}
-	q.lo.Error("stream entry dead-lettered, check and fix the issue", "stream", q.stream, "dead_stream", q.deadStream, "id", msg.ID, "max_attempts", q.maxAttempts)
+	return true
 }
 
 func (q *Queue) process(consumer string, msg redis.XMessage, attempt int) {
@@ -300,8 +302,9 @@ func (q *Queue) process(consumer string, msg redis.XMessage, attempt int) {
 	}
 	if err := q.invoke(ctx, []byte(payload)); err != nil {
 		if errors.Is(err, ErrPermanent) {
-			q.lo.Error("stream handler reported a permanent failure", "stream", q.stream, "id", msg.ID, "error", err)
-			q.moveToDead(msg)
+			if q.moveToDead(msg) {
+				q.lo.Error("stream handler reported a permanent failure, entry dead-lettered", "stream", q.stream, "dead_stream", q.deadStream, "id", msg.ID, "error", err)
+			}
 			return
 		}
 		q.lo.Warn("stream handler failed, entry left pending for retry", "stream", q.stream, "consumer", consumer, "id", msg.ID, "error", err)

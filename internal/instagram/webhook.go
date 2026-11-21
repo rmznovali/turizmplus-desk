@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -93,6 +94,9 @@ type Read struct {
 	MID string `json:"mid"`
 }
 
+// ErrNotInstagram means a webhook body names another Meta object, so it is not for this channel.
+var ErrNotInstagram = errors.New("webhook is not for instagram")
+
 // ParsePayload decodes a webhook body and rejects anything that is not an Instagram payload.
 func ParsePayload(body []byte) (*WebhookPayload, error) {
 	var p WebhookPayload
@@ -100,7 +104,7 @@ func ParsePayload(body []byte) (*WebhookPayload, error) {
 		return nil, fmt.Errorf("decoding instagram webhook payload: %w", err)
 	}
 	if p.Object != "instagram" {
-		return nil, fmt.Errorf("unexpected webhook object %q", p.Object)
+		return nil, fmt.Errorf("%w: object %q", ErrNotInstagram, p.Object)
 	}
 	return &p, nil
 }

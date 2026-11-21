@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 	"github.com/abhinavxd/libredesk/internal/streamqueue"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
+	"github.com/zerodha/logf"
 )
 
 func igSign(body, secret string) string {
@@ -195,6 +198,26 @@ func TestInstagramHandleDeadLettersUnparseablePayload(t *testing.T) {
 	app, _, _, _ := newInstagramTestApp(t)
 	h := (&InstagramIngester{}).handle(app)
 	err := h(t.Context(), []byte(`{"body":"\"x\""}`))
+	if !errors.Is(err, streamqueue.ErrPermanent) {
+		t.Fatalf("err = %v, want streamqueue.ErrPermanent", err)
+	}
+}
+
+// A signed body for another Meta object is not ours: drop it with one warning, never dead-letter it.
+func TestInstagramHandleDropsOtherObjects(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	var buf bytes.Buffer
+	lo := logf.New(logf.Opts{Level: logf.WarnLevel, Writer: &buf})
+	app.lo = &lo
+	h := (&InstagramIngester{}).handle(app)
+	if err := h(t.Context(), []byte(`{"body":{"object":"page","entry":[]}}`)); err != nil {
+		t.Fatalf("err = %v, want nil", err)
+	}
+	if n := strings.Count(buf.String(), "level=warn"); n != 1 || strings.Contains(buf.String(), "level=error") {
+		t.Fatalf("log:\n%s", buf.String())
+	}
+	// A body that claims object=instagram but does not parse still goes to the dead-letter stream.
+	err := h(t.Context(), []byte(`{"body":{"object":"instagram","entry":"x"}}`))
 	if !errors.Is(err, streamqueue.ErrPermanent) {
 		t.Fatalf("err = %v, want streamqueue.ErrPermanent", err)
 	}

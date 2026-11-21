@@ -1,9 +1,11 @@
 package streamqueue
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -373,5 +375,28 @@ func TestIsLastAttemptOnlyOnFinalDelivery(t *testing.T) {
 	defer mu.Unlock()
 	if len(flags) != 3 || flags[0] || flags[1] || !flags[2] {
 		t.Fatalf("flags = %v, want [false false true]", flags)
+	}
+}
+
+func TestQueuePermanentFailureLogsOneErrorLine(t *testing.T) {
+	mr := miniredis.RunT(t)
+	q := testQueue(t, mr, Opts{
+		Workers: 1,
+		Handler: func(_ context.Context, _ []byte) error { return fmt.Errorf("bad payload: %w", ErrPermanent) },
+	})
+	var buf bytes.Buffer
+	lo := logf.New(logf.Opts{Level: logf.ErrorLevel, Writer: &buf})
+	q.lo = &lo
+	if err := q.Enqueue(context.Background(), []byte("poison")); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	q.process("w0", readOne(t, q, "w0"), 1)
+
+	if n := strings.Count(buf.String(), "level=error"); n != 1 {
+		t.Fatalf("%d error lines, want 1:\n%s", n, buf.String())
+	}
+	if strings.Contains(buf.String(), "max_attempts") {
+		t.Fatalf("a permanent failure had no retries, the line must not print max_attempts:\n%s", buf.String())
 	}
 }

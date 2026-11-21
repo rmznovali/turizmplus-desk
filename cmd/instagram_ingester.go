@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -68,7 +69,7 @@ func (i *InstagramIngester) Enqueue(body []byte) error {
 	return i.queue.Enqueue(ctx, data)
 }
 
-// handle returns nil for an undecodable job so it is dropped. An unparseable webhook body is dead-lettered at once, since a retry can never fix it. Any other processing error keeps the entry pending for retry.
+// handle returns nil for an undecodable job or a body for another Meta object, so it is dropped. A body that claims to be Instagram but does not parse is dead-lettered at once, since a retry can never fix it. Any other processing error keeps the entry pending for retry.
 func (i *InstagramIngester) handle(app *App) streamqueue.Handler {
 	return func(ctx context.Context, payload []byte) error {
 		var job instagramJob
@@ -77,8 +78,12 @@ func (i *InstagramIngester) handle(app *App) streamqueue.Handler {
 			return nil
 		}
 		parsed, err := instagram.ParsePayload(job.Body)
+		if errors.Is(err, instagram.ErrNotInstagram) {
+			// Correctly signed but meant for another Meta object: not ours, so drop it instead of filling the dead-letter stream.
+			app.lo.Warn("dropping signed webhook for another meta object", "error", err)
+			return nil
+		}
 		if err != nil {
-			app.lo.Error("error parsing instagram webhook payload from stream, dead-lettering", "error", err)
 			return fmt.Errorf("parsing instagram webhook payload: %w: %w", err, streamqueue.ErrPermanent)
 		}
 		return processInstagramPayload(ctx, app, parsed)
