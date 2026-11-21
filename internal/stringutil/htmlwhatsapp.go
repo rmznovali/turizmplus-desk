@@ -28,6 +28,15 @@ var (
 
 type waRenderer struct {
 	inPre bool
+	// plain drops every formatting marker, for channels that show text as typed.
+	plain bool
+}
+
+func (r *waRenderer) wrap(inner, marker string) string {
+	if r.plain {
+		return inner
+	}
+	return waWrap(inner, marker)
 }
 
 func (r *waRenderer) render(n *html.Node) string {
@@ -52,28 +61,37 @@ func (r *waRenderer) element(n *html.Node) string {
 	case atom.Br:
 		return "\n"
 	case atom.Hr:
+		if r.plain {
+			return "\n"
+		}
 		return waBlock(waRule)
 	case atom.Strong, atom.B:
-		return waWrap(r.children(n), waBold)
+		return r.wrap(r.children(n), waBold)
 	case atom.Em, atom.I:
-		return waWrap(r.children(n), waItalic)
+		return r.wrap(r.children(n), waItalic)
 	case atom.S, atom.Del, atom.Strike:
-		return waWrap(r.children(n), waStrike)
+		return r.wrap(r.children(n), waStrike)
 	case atom.Code:
 		if r.inPre {
 			return r.children(n)
 		}
-		return waWrap(r.children(n), waCode)
+		return r.wrap(r.children(n), waCode)
 	case atom.Pre:
 		r.inPre = true
 		inner := r.children(n)
 		r.inPre = false
+		if r.plain {
+			return waBlock(strings.Trim(inner, "\n"))
+		}
 		return waBlock(waCodeFence + "\n" + strings.Trim(inner, "\n") + "\n" + waCodeFence)
 	case atom.A:
 		return r.link(n)
 	case atom.H1, atom.H2, atom.H3, atom.H4, atom.H5, atom.H6:
-		return waBlock(waWrap(r.children(n), waBold))
+		return waBlock(r.wrap(r.children(n), waBold))
 	case atom.Blockquote:
+		if r.plain {
+			return waBlock(waNormalize(r.children(n)))
+		}
 		return waBlock(waPrefixLines(waNormalize(r.children(n)), waQuote))
 	case atom.Ul, atom.Ol:
 		return waBlock(r.list(n))
@@ -197,6 +215,19 @@ func HTML2WhatsApp(htmlContent string) string {
 		return HTML2Text(htmlContent)
 	}
 	r := &waRenderer{}
+	return waNormalize(r.render(doc))
+}
+
+// HTML2Instagram converts HTML to plain text for Instagram, which shows text as typed: paragraphs, lists and "text (url)" links are kept, formatting markers are not.
+func HTML2Instagram(htmlContent string) string {
+	if strings.TrimSpace(htmlContent) == "" {
+		return ""
+	}
+	doc, err := html.Parse(strings.NewReader(htmlContent))
+	if err != nil {
+		return HTML2Text(htmlContent)
+	}
+	r := &waRenderer{plain: true}
 	return waNormalize(r.render(doc))
 }
 

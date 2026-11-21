@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -175,12 +174,10 @@ func parseSendMeta(raw json.RawMessage) (SendMeta, error) {
 	return meta, nil
 }
 
-// boldTag is dropped before conversion because HTML2Text turns "</b>" into a full stop.
-var boldTag = regexp.MustCompile(`(?i)</?(b|strong)\b[^>]*>`)
-
+// textBody renders HTML replies as plain text with links kept. Raw HTML must never reach Instagram verbatim.
 func textBody(m models.OutboundMessage) string {
 	if m.ContentType == models.ContentTypeHTML && m.Content != "" {
-		return stringutil.HTML2Text(boldTag.ReplaceAllString(m.Content, ""))
+		return stringutil.HTML2Instagram(m.Content)
 	}
 	if m.TextContent != "" {
 		return m.TextContent
