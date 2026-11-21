@@ -192,10 +192,10 @@ import { MACRO_CONTEXT } from '@main/constants/conversation'
 import { WHATSAPP_CHANNEL, isWhatsAppWindowOpen } from '@main/features/conversation/whatsappTemplate'
 import {
   INSTAGRAM_CHANNEL,
-  INSTAGRAM_MAX_IMAGE_BYTES,
   buildInstagramReplyParts,
-  instagramFileProblem,
-  isInstagramWindowOpen
+  instagramFileMessage,
+  instagramReplyBlock,
+  splitInstagramFiles
 } from '@main/features/conversation/instagramWindow'
 import { useUserStore } from '@main/stores/user'
 import { useDraftManager } from '@main/composables/useDraftManager'
@@ -282,27 +282,17 @@ function buildWhatsAppReplyParts(content, files) {
 }
 
 function validateInstagramFiles(files) {
-  const valid = []
-  for (const file of files) {
-    const problem = instagramFileProblem(file)
-    if (problem) {
-      emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
-        variant: 'destructive',
-        description:
-          problem === 'type'
-            ? t('conversation.instagram.error.imageOnly')
-            : t('conversation.instagram.error.imageTooLarge', {
-                size: INSTAGRAM_MAX_IMAGE_BYTES / (1024 * 1024)
-              })
-      })
-    } else {
-      valid.push(file)
-    }
-  }
+  const { valid, rejected } = splitInstagramFiles(files)
+  rejected.forEach((r) =>
+    emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+      variant: 'destructive',
+      description: instagramFileMessage(t, r)
+    })
+  )
   return valid
 }
 
-function validateWhatsAppFiles(files) {
+function validateChannelFiles(files) {
   if (messageType.value === 'private_note') return files
   if (conversationStore.current?.inbox_channel === INSTAGRAM_CHANNEL) {
     return validateInstagramFiles(files)
@@ -327,12 +317,12 @@ function validateWhatsAppFiles(files) {
 }
 
 const handleFileUpload = (event) => {
-  const files = validateWhatsAppFiles(Array.from(event.target.files))
+  const files = validateChannelFiles(Array.from(event.target.files))
   if (files.length) _handleFileUpload({ target: { files } })
 }
 
 const uploadFiles = (files) => {
-  const valid = validateWhatsAppFiles(Array.from(files))
+  const valid = validateChannelFiles(Array.from(files))
   if (valid.length) _uploadFiles(valid)
 }
 
@@ -573,11 +563,23 @@ const processSend = async (
   }
 
   if (!isPrivate && conversationStore.current.inbox_channel === INSTAGRAM_CHANNEL) {
-    if (!isInstagramWindowOpen(conversationStore.current)) {
+    const block = instagramReplyBlock(conversationStore.current, mediaFiles.value)
+    if (block?.reason === 'windowClosed') {
       emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
         variant: 'destructive',
         description: t('conversation.instagram.error.windowClosed')
       })
+      return
+    }
+    if (block?.reason === 'files') {
+      // Files from a draft or a private note skipped the upload checks. Drop the bad ones and let the agent look again.
+      block.rejected.forEach((r) =>
+        emitter.emit(EMITTER_EVENTS.SHOW_TOAST, {
+          variant: 'destructive',
+          description: instagramFileMessage(t, r)
+        })
+      )
+      setMediaFiles(block.valid)
       return
     }
   }

@@ -5,7 +5,10 @@ import {
   isInstagramWindowClosingSoon,
   formatWindowRemaining,
   instagramFileProblem,
-  buildInstagramReplyParts
+  buildInstagramReplyParts,
+  splitInstagramFiles,
+  instagramFileMessage,
+  instagramReplyBlock
 } from './instagramWindow'
 
 const NOW = Date.parse('2026-11-21T12:00:00Z')
@@ -23,10 +26,14 @@ describe('instagram window', () => {
     expect(isInstagramWindowClosingSoon(conv('2026-11-20T15:00:00Z'), NOW)).toBe(true))
   it('not closing soon at 5h', () =>
     expect(isInstagramWindowClosingSoon(conv('2026-11-20T17:00:00Z'), NOW)).toBe(false))
-  it('formats', () => {
-    expect(formatWindowRemaining(3 * 3600000 + 5 * 60000)).toBe('3h 5m')
-    expect(formatWindowRemaining(45 * 60000)).toBe('45m')
-    expect(formatWindowRemaining(0)).toBe('')
+  it('formats through i18n', () => {
+    const t = (key, params = {}) => `${key}|${params.hours ?? ''}|${params.minutes ?? ''}`
+    expect(formatWindowRemaining(3 * 3600000 + 5 * 60000, t)).toBe(
+      'conversation.instagram.duration.hoursMinutes|3|5'
+    )
+    expect(formatWindowRemaining(45 * 60000, t)).toBe('conversation.instagram.duration.minutes||45')
+    expect(formatWindowRemaining(30000, t)).toBe('conversation.instagram.duration.lessThanMinute||')
+    expect(formatWindowRemaining(0, t)).toBe('')
   })
 })
 
@@ -50,4 +57,49 @@ describe('instagram files and parts', () => {
     expect(buildInstagramReplyParts('<p></p>', false, [{ id: 1 }])).toEqual([
       { content: '', attachments: [{ id: 1 }] }
     ]))
+})
+
+describe('instagram file checks', () => {
+  const pdf = { name: 'a.pdf', type: 'application/pdf', size: 1 }
+  const big = { name: 'big.png', type: 'image/png', size: 9 * 1024 * 1024 }
+  const ok = { name: 'ok.jpg', type: 'image/jpeg', size: 10 }
+  // Attachments restored from a draft are media records, not File objects.
+  const restored = { id: 7, filename: 'old.gif', content_type: 'image/gif', size: 10 }
+
+  it('splits valid from rejected and names each file', () => {
+    expect(splitInstagramFiles([pdf, ok, big, restored])).toEqual({
+      valid: [ok],
+      rejected: [
+        { name: 'a.pdf', problem: 'type' },
+        { name: 'big.png', problem: 'size' },
+        { name: 'old.gif', problem: 'type' }
+      ]
+    })
+  })
+  it('toast text names the file', () => {
+    const t = (key, p) => `${key} ${p.name} ${p.size ?? ''}`
+    expect(instagramFileMessage(t, { name: 'a.pdf', problem: 'type' })).toBe(
+      'conversation.instagram.error.imageOnly a.pdf '
+    )
+    expect(instagramFileMessage(t, { name: 'big.png', problem: 'size' })).toBe(
+      'conversation.instagram.error.imageTooLarge big.png 8'
+    )
+  })
+})
+
+describe('instagram send decision', () => {
+  const open = conv('2026-11-21T11:00:00Z')
+  const closed = conv('2026-11-19T11:00:00Z')
+  const pdf = { name: 'a.pdf', type: 'application/pdf', size: 1 }
+  const ok = { name: 'ok.jpg', type: 'image/jpeg', size: 10 }
+
+  it('blocks when the window is closed', () =>
+    expect(instagramReplyBlock(closed, [ok], NOW)).toEqual({ reason: 'windowClosed' }))
+  it('blocks restored files that fail the checks and keeps the good ones', () =>
+    expect(instagramReplyBlock(open, [ok, pdf], NOW)).toEqual({
+      reason: 'files',
+      valid: [ok],
+      rejected: [{ name: 'a.pdf', problem: 'type' }]
+    }))
+  it('lets a clean reply through', () => expect(instagramReplyBlock(open, [ok], NOW)).toBe(null))
 })

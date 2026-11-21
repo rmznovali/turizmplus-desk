@@ -26,6 +26,7 @@
 
 <script setup>
 import { computed, onBeforeUnmount, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { Lightbulb, TriangleAlert } from 'lucide-vue-next'
 import ReplyBox from './ReplyBox.vue'
 import { useConversationStore } from '@main/stores/conversation'
@@ -36,6 +37,7 @@ import {
   formatWindowRemaining
 } from './instagramWindow.js'
 
+const { t } = useI18n()
 const conversationStore = useConversationStore()
 const messageType = ref('reply')
 
@@ -55,6 +57,6 @@ const windowClosingSoon = computed(() =>
   isInstagramWindowClosingSoon(conversationStore.current, nowTick.value)
 )
 const windowExpiresIn = computed(() =>
-  formatWindowRemaining(instagramWindowRemainingMs(conversationStore.current, nowTick.value))
+  formatWindowRemaining(instagramWindowRemainingMs(conversationStore.current, nowTick.value), t)
 )
 </script>

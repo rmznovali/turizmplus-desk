@@ -21,17 +21,46 @@ export const isInstagramWindowClosingSoon = (conversation, now = Date.now()) => 
   return remaining > 0 && remaining <= INSTAGRAM_CLOSING_SOON_MS
 }
 
-export const formatWindowRemaining = (ms) => {
+export const formatWindowRemaining = (ms, t) => {
   if (ms <= 0) return ''
   const hours = Math.floor(ms / (60 * 60 * 1000))
   const minutes = Math.floor((ms % (60 * 60 * 1000)) / (60 * 1000))
-  return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`
+  if (hours > 0) return t('conversation.instagram.duration.hoursMinutes', { hours, minutes })
+  if (minutes > 0) return t('conversation.instagram.duration.minutes', { minutes })
+  return t('conversation.instagram.duration.lessThanMinute')
 }
 
+// Fresh uploads are File objects; attachments restored from a draft are media records.
 export const instagramFileProblem = (file) => {
-  if (!INSTAGRAM_IMAGE_TYPES.includes(file.type)) return 'type'
+  if (!INSTAGRAM_IMAGE_TYPES.includes(file.type ?? file.content_type)) return 'type'
   if (file.size > INSTAGRAM_MAX_IMAGE_BYTES) return 'size'
   return null
+}
+
+export const splitInstagramFiles = (files) => {
+  const valid = []
+  const rejected = []
+  for (const file of files) {
+    const problem = instagramFileProblem(file)
+    if (problem) rejected.push({ name: file.name ?? file.filename, problem })
+    else valid.push(file)
+  }
+  return { valid, rejected }
+}
+
+export const instagramFileMessage = (t, { name, problem }) =>
+  problem === 'type'
+    ? t('conversation.instagram.error.imageOnly', { name })
+    : t('conversation.instagram.error.imageTooLarge', {
+        name,
+        size: INSTAGRAM_MAX_IMAGE_BYTES / (1024 * 1024)
+      })
+
+// Why a reply cannot go out yet, or null. Checks files again because drafts and private notes add files without the upload-time checks.
+export const instagramReplyBlock = (conversation, files, now = Date.now()) => {
+  if (!isInstagramWindowOpen(conversation, now)) return { reason: 'windowClosed' }
+  const { valid, rejected } = splitInstagramFiles(files)
+  return rejected.length ? { reason: 'files', valid, rejected } : null
 }
 
 // Instagram takes text or one photo per message, so the text goes first and each photo is its own message.
