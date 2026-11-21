@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"net/url"
 	"testing"
 	"time"
@@ -66,6 +67,14 @@ func TestInstagramWebhookEventSignature(t *testing.T) {
 	seedIngestInstagramInbox(t, db, igAccount, true)
 	body := `{"object":"instagram","entry":[]}`
 
+	// A stored ingester that never runs, so no consumer can ack the entry before it is inspected.
+	ing, err := newInstagramIngester(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.instagramIngester.Store(ing)
+	t.Cleanup(ing.Close)
+
 	r := igEventRequest(app, body, igSign(body, "SECRET1"))
 	if err := handleInstagramWebhookEvent(r); err != nil {
 		t.Fatal(err)
@@ -73,10 +82,19 @@ func TestInstagramWebhookEventSignature(t *testing.T) {
 	if got := r.RequestCtx.Response.StatusCode(); got != 200 {
 		t.Fatalf("status %d: %s", got, r.RequestCtx.Response.Body())
 	}
-	t.Cleanup(app.igIngester().Close)
 	entries, err := mr.Stream(instagramStream)
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("entries=%v err=%v", entries, err)
+	}
+	var payload string
+	for i := 0; i+1 < len(entries[0].Values); i += 2 {
+		if entries[0].Values[i] == "payload" {
+			payload = entries[0].Values[i+1]
+		}
+	}
+	var job instagramJob
+	if err := json.Unmarshal([]byte(payload), &job); err != nil || string(job.Body) != body {
+		t.Fatalf("job body %q (err %v), want %q", job.Body, err, body)
 	}
 
 	r = igEventRequest(app, body, igSign(body, "OTHER"))
