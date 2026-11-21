@@ -803,6 +803,7 @@
   "conversation.instagram.error.textWithImage": "Send the text and the photo as separate messages on Instagram.",
   "conversation.instagram.error.windowClosed": "The 24-hour reply window has closed. You can reply again after the guest sends a new message.",
   "conversation.instagram.mediaExpired": "Instagram no longer has this media, so it could not be saved.",
+  "conversation.instagram.mediaTooLarge": "This media is too large to save.",
   "conversation.instagram.sentFromApp": "Sent from Instagram app",
   "conversation.instagram.sharedPost": "Shared a post: {link}",
   "conversation.instagram.sharedReel": "Shared a reel: {link}",

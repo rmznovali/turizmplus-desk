@@ -17,6 +17,7 @@ import (
 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
 	mmodels "github.com/abhinavxd/libredesk/internal/media/models"
 	"github.com/abhinavxd/libredesk/internal/stringutil"
+	wmodels "github.com/abhinavxd/libredesk/internal/webhook/models"
 )
 
 const (
@@ -75,6 +76,25 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 	m.AfterMessageInsert(&msg, inlineUUIDs)
 	m.recordAgentReply(msg)
 	return msg, nil
+}
+
+// ConversationHasMessages reports whether a conversation holds any incoming or outgoing message.
+func (m *Manager) ConversationHasMessages(conversationID int) (bool, error) {
+	var has bool
+	if err := m.db.Get(&has, `SELECT EXISTS (SELECT 1 FROM conversation_messages WHERE conversation_id = $1 AND type IN ('incoming', 'outgoing'))`, conversationID); err != nil {
+		return false, err
+	}
+	return has, nil
+}
+
+// TriggerInstagramConversationCreated tells integrations about a conversation the phone-app echo started. No new-conversation rules run for it.
+func (m *Manager) TriggerInstagramConversationCreated(conversationUUID string) {
+	conversation, err := m.GetConversation(0, conversationUUID, "")
+	if err != nil {
+		m.lo.Error("error fetching conversation for the created webhook", "conversation_uuid", conversationUUID, "error", err)
+		return
+	}
+	m.webhookStore.TriggerEvent(wmodels.EventConversationCreated, conversation)
 }
 
 // HasInFlightOutgoing reports whether a reply to this contact is queued but has no provider message id yet.

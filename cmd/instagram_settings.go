@@ -109,5 +109,6 @@ func handleUpdateInstagramSettings(r *fastglue.Request) error {
 	if err := app.setting.Update(mergeInstagramSettings(cur, req)); err != nil {
 		return sendErrorEnvelope(r, err)
 	}
+	app.instagramCache.resetSettings()
 	return r.SendEnvelope(true)
 }

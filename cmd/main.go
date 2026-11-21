@@ -153,6 +153,7 @@ type App struct {
 
 	instagramIngester   atomic.Pointer[InstagramIngester]
 	instagramIngesterMu sync.Mutex
+	instagramCache      instagramCache
 	// Inbox IDs whose provider credentials were recently rejected, keyed to the last error time.
 	inboxAuthErrors sync.Map
 	wsHub           *ws.Hub
@@ -382,6 +383,7 @@ func main() {
 
 	waClient.SetAuthErrorHook(makeWhatsAppAuthErrorHook(app))
 	igClient.SetAuthErrorHook(makeInstagramAuthErrorHook(app))
+	flagExpiredInstagramInboxes(app)
 	if err := ensureWhatsAppIngester(app); err != nil {
 		app.lo.Error("error starting whatsapp ingester, inbound whatsapp messages will not be processed", "error", err)
 	}

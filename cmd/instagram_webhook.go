@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,9 @@ const (
 	instagramProfileTimeout      = 10 * time.Second
 	instagramUnsupportedPreview  = "[unsupported Instagram message]"
 	instagramEchoPoll            = 250 * time.Millisecond
+
+	// instagramBadSignatureRule is the rate limit rule for webhook posts that fail the signature check.
+	instagramBadSignatureRule = "instagram_webhook"
 )
 
 var (
@@ -48,6 +52,7 @@ var (
 type instagramMediaResult struct {
 	Media      instagram.ParsedMedia
 	Attachment *attachment.Attachment // nil when the download failed for good
+	TooLarge   bool                   // the media exceeds the upload limit, so there is no copy
 }
 
 // processInstagramPayload applies every event in one delivery. Returning an error retries the whole delivery.
@@ -78,7 +83,9 @@ func ingestInstagramEvent(ctx context.Context, app *App, ev instagram.ParsedEven
 
 func ingestInstagramMessage(ctx context.Context, app *App, ev instagram.ParsedEvent) error {
 	if ev.MID == "" || ev.GuestID == "" {
-		return errors.New("missing instagram message id or sender")
+		// A retry cannot fill in a missing id, so drop it instead of retrying until the dead-letter queue.
+		app.lo.Error("dropping instagram message without a message id or sender", "account_id", ev.AccountID, "mid", ev.MID, "guest_id", ev.GuestID)
+		return nil
 	}
 
 	inbRec, cfg, err := resolveInstagramInbox(app, ev.AccountID)
@@ -125,39 +132,11 @@ func ingestInstagramMessage(ctx context.Context, app *App, ev instagram.ParsedEv
 
 	content := instagramMessageContent(app, ev, results)
 
-	isNewConversation := false
-	conversationID, conversationUUID, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID)
-	if errors.Is(err, sql.ErrNoRows) && inbRec.ReopenWindowHours > 0 {
-		// Reuse a recently-resolved conversation. The message insert hook reopens it.
-		conversationID, conversationUUID, err = app.conversation.GetReopenableConversationForContact(contactID, inboxID, inbRec.ReopenWindowHours)
+	conversationID, conversationUUID, isNewConversation, err := findOrCreateInstagramConversation(app, inbRec, contactID, content)
+	if err != nil {
+		return err
 	}
-	if errors.Is(err, sql.ErrNoRows) {
-		conversationID, conversationUUID, err = app.conversation.CreateConversation(
-			contactID,
-			inboxID,
-			content,    /** last_message **/
-			time.Now(), /** last_message_at **/
-			"",         /** subject **/
-			false,      /** append_ref_num_to_subject **/
-			nil,        /** meta **/
-			nil,        /** custom_attributes **/
-			0,          /** max_conversations **/
-			0,          /** rate_limit_window **/
-		)
-		if err != nil {
-			return fmt.Errorf("creating conversation: %w", err)
-		}
-		isNewConversation = true
-	} else if err != nil {
-		return fmt.Errorf("looking up conversation: %w", err)
-	}
-
-	var attachments attachment.Attachments
-	for _, r := range results {
-		if r.Attachment != nil {
-			attachments = append(attachments, *r.Attachment)
-		}
-	}
+	attachments := instagramAttachments(results)
 
 	var meta json.RawMessage
 	if ev.Unsupported && content == instagramUnsupportedPreview {
@@ -189,7 +168,8 @@ func ingestInstagramMessage(ctx context.Context, app *App, ev instagram.ParsedEv
 // The echo of a reply sent from this Desk is skipped: it either already has its mid stored, or the send is still in flight.
 func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent) error {
 	if ev.MID == "" || ev.GuestID == "" {
-		return errors.New("missing instagram message id or recipient")
+		app.lo.Error("dropping instagram echo without a message id or recipient", "account_id", ev.AccountID, "mid", ev.MID, "guest_id", ev.GuestID)
+		return nil
 	}
 
 	inbRec, cfg, err := resolveInstagramInbox(app, ev.AccountID)
@@ -233,6 +213,11 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 			break
 		}
 		if !time.Now().Before(deadline) {
+			if streamqueue.IsLastAttempt(ctx) {
+				// The queue dead-letters after this delivery, and a phone reply must never be lost: record it.
+				app.lo.Warn("instagram echo still waiting for an in-flight send on the last attempt, recording it as a phone reply", "mid", ev.MID)
+				break
+			}
 			return errInstagramEchoPending
 		}
 		select {
@@ -254,25 +239,11 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 
 	content := instagramMessageContent(app, ev, results)
 
-	conversationID, conversationUUID, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID)
-	if errors.Is(err, sql.ErrNoRows) && inbRec.ReopenWindowHours > 0 {
-		conversationID, conversationUUID, err = app.conversation.GetReopenableConversationForContact(contactID, inboxID, inbRec.ReopenWindowHours)
+	conversationID, conversationUUID, isNewConversation, err := findOrCreateInstagramConversation(app, inbRec, contactID, content)
+	if err != nil {
+		return err
 	}
-	if errors.Is(err, sql.ErrNoRows) {
-		conversationID, conversationUUID, err = app.conversation.CreateConversation(contactID, inboxID, content, time.Now(), "", false, nil, nil, 0, 0)
-		if err != nil {
-			return fmt.Errorf("creating conversation: %w", err)
-		}
-	} else if err != nil {
-		return fmt.Errorf("looking up conversation: %w", err)
-	}
-
-	var attachments attachment.Attachments
-	for _, r := range results {
-		if r.Attachment != nil {
-			attachments = append(attachments, *r.Attachment)
-		}
-	}
+	attachments := instagramAttachments(results)
 
 	if _, err := app.conversation.RecordInstagramAppReply(cmodels.Message{
 		Channel:          instagramChannel.ChannelInstagram,
@@ -286,7 +257,59 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 	}, ev.Timestamp); err != nil {
 		return fmt.Errorf("recording instagram app reply: %w", err)
 	}
+	// A thread started from the phone app is a new conversation like any other: integrations hear about it, but no new-conversation rules run.
+	if isNewConversation {
+		app.conversation.TriggerInstagramConversationCreated(conversationUUID)
+	}
 	return nil
+}
+
+// findOrCreateInstagramConversation returns the conversation a message belongs in: the open one, a recently resolved one the insert reopens, or a new one.
+// isNew is also true for an open conversation with no messages, left by an earlier attempt whose message insert failed, so the retry still counts as the first message.
+func findOrCreateInstagramConversation(app *App, inbRec imodels.Inbox, contactID int, content string) (int, string, bool, error) {
+	inboxID := inbRec.ID
+	id, uuid, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID)
+	if errors.Is(err, sql.ErrNoRows) && inbRec.ReopenWindowHours > 0 {
+		// Reuse a recently-resolved conversation. The message insert hook reopens it.
+		id, uuid, err = app.conversation.GetReopenableConversationForContact(contactID, inboxID, inbRec.ReopenWindowHours)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		id, uuid, err = app.conversation.CreateConversation(
+			contactID,
+			inboxID,
+			content,    /** last_message **/
+			time.Now(), /** last_message_at **/
+			"",         /** subject **/
+			false,      /** append_ref_num_to_subject **/
+			nil,        /** meta **/
+			nil,        /** custom_attributes **/
+			0,          /** max_conversations **/
+			0,          /** rate_limit_window **/
+		)
+		if err != nil {
+			return 0, "", false, fmt.Errorf("creating conversation: %w", err)
+		}
+		return id, uuid, true, nil
+	}
+	if err != nil {
+		return 0, "", false, fmt.Errorf("looking up conversation: %w", err)
+	}
+	hasMessages, err := app.conversation.ConversationHasMessages(id)
+	if err != nil {
+		return 0, "", false, fmt.Errorf("checking conversation messages: %w", err)
+	}
+	return id, uuid, !hasMessages, nil
+}
+
+// instagramAttachments collects the downloaded copies.
+func instagramAttachments(results []instagramMediaResult) attachment.Attachments {
+	var attachments attachment.Attachments
+	for _, r := range results {
+		if r.Attachment != nil {
+			attachments = append(attachments, *r.Attachment)
+		}
+	}
+	return attachments
 }
 
 // applyInstagramSeenEvent marks our messages the guest has read.
@@ -299,39 +322,43 @@ func applyInstagramSeenEvent(app *App, ev instagram.ParsedEvent) error {
 
 // resolveInstagramInbox finds the enabled inbox of a professional account. A GetAll failure is retryable, unlike an unknown account.
 func resolveInstagramInbox(app *App, accountID string) (imodels.Inbox, instagramChannel.Config, error) {
-	var (
-		found    bool
-		foundRec imodels.Inbox
-		foundCfg instagramChannel.Config
-	)
-	if err := forEachEnabledInstagramInbox(app, func(rec imodels.Inbox, cfg instagramChannel.Config) bool {
-		if cfg.InstagramID != accountID {
-			return true
-		}
-		foundRec, foundCfg, found = rec, cfg, true
-		return false
-	}); err != nil {
+	entries, err := app.instagramCache.enabledInboxes(app)
+	if err != nil {
 		return imodels.Inbox{}, instagramChannel.Config{}, err
 	}
-	if !found {
-		return imodels.Inbox{}, instagramChannel.Config{}, errNoEnabledInstagramInbox
+	for _, e := range entries {
+		if e.cfg.InstagramID == accountID {
+			return e.rec, e.cfg, nil
+		}
 	}
-	return foundRec, foundCfg, nil
+	return imodels.Inbox{}, instagramChannel.Config{}, errNoEnabledInstagramInbox
+}
+
+// decodeInstagramConfig decodes the config of an Instagram inbox record.
+func decodeInstagramConfig(rec imodels.Inbox) (instagramChannel.Config, error) {
+	var cfg instagramChannel.Config
+	err := json.Unmarshal(rec.Config, &cfg)
+	return cfg, err
 }
 
 // forEachEnabledInstagramInbox invokes fn with each enabled Instagram inbox's record and decoded config. Returning false stops iteration.
 func forEachEnabledInstagramInbox(app *App, fn func(rec imodels.Inbox, cfg instagramChannel.Config) bool) error {
+	return forEachInstagramInbox(app, false, fn)
+}
+
+// forEachInstagramInbox is forEachEnabledInstagramInbox, optionally with the disabled inboxes too.
+func forEachInstagramInbox(app *App, includeDisabled bool, fn func(rec imodels.Inbox, cfg instagramChannel.Config) bool) error {
 	inboxes, err := app.inbox.GetAll()
 	if err != nil {
 		// GetAll fails wholesale when any single row cannot be decoded, so an empty result here is not "no inboxes".
 		return fmt.Errorf("listing inboxes: %w", err)
 	}
 	for _, rec := range inboxes {
-		if rec.Channel != instagramChannel.ChannelInstagram || !rec.Enabled {
+		if rec.Channel != instagramChannel.ChannelInstagram || (!rec.Enabled && !includeDisabled) {
 			continue
 		}
-		var cfg instagramChannel.Config
-		if err := json.Unmarshal(rec.Config, &cfg); err != nil {
+		cfg, err := decodeInstagramConfig(rec)
+		if err != nil {
 			app.lo.Warn("skipping instagram inbox with unparseable config", "inbox_id", rec.ID, "error", err)
 			continue
 		}
@@ -358,8 +385,8 @@ func instagramConfigForInbox(app *App, inboxID int) (instagramChannel.Config, er
 	if rec.Channel != instagramChannel.ChannelInstagram {
 		return instagramChannel.Config{}, fmt.Errorf("inbox %d is not an instagram inbox", rec.ID)
 	}
-	var cfg instagramChannel.Config
-	if err := json.Unmarshal(rec.Config, &cfg); err != nil {
+	cfg, err := decodeInstagramConfig(rec)
+	if err != nil {
 		return instagramChannel.Config{}, fmt.Errorf("decoding instagram inbox config: %w", err)
 	}
 	return cfg, nil
@@ -405,6 +432,7 @@ func fetchInstagramMedia(ctx context.Context, app *App, media []instagram.Parsed
 			body        []byte
 			contentType string
 			err         error
+			tooLarge    bool
 		)
 		for attempt := 1; ; attempt++ {
 			dlCtx, cancel := context.WithTimeout(ctx, instagramMediaAttemptTimeout)
@@ -415,6 +443,7 @@ func fetchInstagramMedia(ctx context.Context, app *App, media []instagram.Parsed
 			}
 			if errors.Is(err, instagram.ErrMediaTooLarge) {
 				app.lo.Warn("instagram media exceeds the configured upload limit, inserting placeholder", "kind", m.Kind, "max_bytes", maxBytes)
+				tooLarge = true
 				break
 			}
 			if isPermanentInstagramMediaError(err) {
@@ -441,7 +470,7 @@ func fetchInstagramMedia(ctx context.Context, app *App, media []instagram.Parsed
 			}
 		}
 
-		res := instagramMediaResult{Media: m}
+		res := instagramMediaResult{Media: m, TooLarge: tooLarge}
 		if err == nil && len(body) == 0 {
 			app.lo.Warn("instagram media downloaded empty, inserting placeholder", "kind", m.Kind)
 		} else if err == nil {
@@ -500,7 +529,11 @@ func instagramMessageContent(app *App, ev instagram.ParsedEvent, results []insta
 		}
 		if key != "" {
 			lines = append(lines, app.i18n.Ts(key, "link", r.Media.URL))
-			if r.Attachment == nil {
+			switch {
+			case r.Attachment != nil:
+			case r.TooLarge:
+				lines = append(lines, app.i18n.T("conversation.instagram.mediaTooLarge"))
+			default:
 				lines = append(lines, app.i18n.T("conversation.instagram.mediaExpired"))
 			}
 			continue
@@ -528,12 +561,12 @@ func handleInstagramWebhookVerify(r *fastglue.Request) error {
 	if mode != "subscribe" {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, "invalid hub.mode", nil, envelope.InputError)
 	}
-	settings, err := loadInstagramSettings(app)
+	settings, err := app.instagramCache.appSettings(app)
 	if err != nil {
 		app.lo.Error("error loading instagram settings for webhook verification", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "error loading settings", nil, envelope.GeneralError)
 	}
-	if settings.WebhookVerifyToken == "" || token != settings.WebhookVerifyToken {
+	if settings.WebhookVerifyToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(settings.WebhookVerifyToken)) != 1 {
 		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "verify token mismatch", nil, envelope.PermissionError)
 	}
 
@@ -547,7 +580,7 @@ func handleInstagramWebhookEvent(r *fastglue.Request) error {
 
 	body := append([]byte(nil), r.RequestCtx.PostBody()...)
 
-	settings, err := loadInstagramSettings(app)
+	settings, err := app.instagramCache.appSettings(app)
 	if err != nil {
 		app.lo.Error("error loading instagram settings for webhook event", "error", err)
 		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, "error loading settings", nil, envelope.GeneralError)
@@ -559,6 +592,10 @@ func handleInstagramWebhookEvent(r *fastglue.Request) error {
 	signature := string(r.RequestCtx.Request.Header.Peek("X-Hub-Signature-256"))
 	if !instagram.VerifySignature(body, signature, settings.AppSecret) {
 		app.lo.Warn("instagram webhook signature verification failed")
+		// Only requests that fail the signature count, so Meta's own deliveries are never limited.
+		if err := app.rateLimit.Check(r.RequestCtx, instagramBadSignatureRule); err != nil {
+			return err
+		}
 		return r.SendErrorEnvelope(fasthttp.StatusForbidden, "invalid signature", nil, envelope.PermissionError)
 	}
 

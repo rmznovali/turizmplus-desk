@@ -881,7 +881,11 @@ func makeInboxInitializer(mgr *inbox.Manager, signAvatarURL func(*null.String), 
 // reloadInbox reloads a single inbox by ID using the signal-aware context.
 func reloadInbox(app *App, id int) error {
 	app.lo.Info("reloading inbox", "id", id)
-	app.inboxAuthErrors.Delete(id)
+	// An Instagram inbox keeps its flag until it has a new key, so saving or toggling it cannot hide the Reconnect.
+	if !keepInstagramAuthFlag(app, id) {
+		app.inboxAuthErrors.Delete(id)
+	}
+	app.instagramCache.resetInboxes()
 	if err := ensureWhatsAppIngester(app); err != nil {
 		app.lo.Error("error starting whatsapp ingester after an inbox change", "id", id, "error", err)
 	}
@@ -1433,6 +1437,7 @@ func initRateLimit(redisClient *redis.Client, clientIPHeader string) *ratelimit.
 		{"auth", 30},
 		{"public", 100},
 		{"media", 300},
+		{instagramBadSignatureRule, 60},
 	}
 
 	for _, d := range defaults {

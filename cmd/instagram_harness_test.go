@@ -17,6 +17,7 @@ import (
 	"github.com/abhinavxd/libredesk/internal/media"
 	fs "github.com/abhinavxd/libredesk/internal/media/stores/localfs"
 	nmodels "github.com/abhinavxd/libredesk/internal/notification/models"
+	"github.com/abhinavxd/libredesk/internal/ratelimit"
 	"github.com/abhinavxd/libredesk/internal/setting"
 	"github.com/abhinavxd/libredesk/internal/setting/models"
 	"github.com/abhinavxd/libredesk/internal/sla"
@@ -137,11 +138,12 @@ func newInstagramTestApp(t *testing.T) (*App, *sqlx.DB, *miniredis.Miniredis, *f
 	fake := newFakeInstagram(t)
 	app.instagramClient = instagram.New(app.lo)
 	app.instagramClient.SetBaseURL(fake.URL)
+	app.rateLimit = ratelimit.New(app.redis, app.lo, "")
 	app.consts.Store(&constants{AppBaseURL: "https://desk.example.com", MaxFileUploadSizeMB: 20})
 	return app, db, mr, fake
 }
 
-// stubSLA, noopWebhook and noopDispatcher stand in for the stores ingestion calls but these tests do not exercise.
+// stubSLA and noopDispatcher stand in for the stores ingestion calls but these tests do not exercise.
 type stubSLA struct{}
 
 func (stubSLA) ApplySLA(time.Time, int, int, int) (slaModels.SLAPolicy, error) {
@@ -155,10 +157,38 @@ func (stubSLA) SetLatestSLAEventMetAt(int, string) (time.Time, error) {
 }
 func (stubSLA) EvaluateConversationSLA(int) error { return nil }
 
-type noopWebhook struct{}
+// recordingWebhook keeps the events conversations trigger.
+type recordingWebhook struct {
+	mu     sync.Mutex
+	events []wmodels.WebhookEvent
+}
 
-func (noopWebhook) TriggerEvent(wmodels.WebhookEvent, any)        {}
-func (noopWebhook) TriggerWebhook(int, wmodels.WebhookEvent, any) {}
+func (w *recordingWebhook) TriggerEvent(e wmodels.WebhookEvent, _ any) {
+	w.mu.Lock()
+	w.events = append(w.events, e)
+	w.mu.Unlock()
+}
+func (w *recordingWebhook) TriggerWebhook(int, wmodels.WebhookEvent, any) {}
+
+func (w *recordingWebhook) count(e wmodels.WebhookEvent) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	n := 0
+	for _, got := range w.events {
+		if got == e {
+			n++
+		}
+	}
+	return n
+}
+
+// igWebhooks maps each test app to the webhook recorder its conversation manager triggers.
+var igWebhooks sync.Map
+
+func igWebhookOf(app *App) *recordingWebhook {
+	v, _ := igWebhooks.Load(app)
+	return v.(*recordingWebhook)
+}
 
 type noopDispatcher struct{}
 
@@ -202,8 +232,11 @@ func withInstagramIngest(t *testing.T, app *App, db *sqlx.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	hook := &recordingWebhook{}
+	igWebhooks.Store(app, hook)
+	t.Cleanup(func() { igWebhooks.Delete(app) })
 	app.conversation, err = conversation.New(ws.NewHub(app.lo, nil), app.i18n, stubSLA{}, nil, nil, app.inbox, app.user, nil, mediaMgr, app.setting, nil,
-		engine, tpls, noopWebhook{}, noopDispatcher{}, conversation.Opts{DB: db, Lo: app.lo})
+		engine, tpls, hook, noopDispatcher{}, conversation.Opts{DB: db, Lo: app.lo})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,9 +246,9 @@ func withInstagramIngest(t *testing.T, app *App, db *sqlx.DB) {
 	go engine.Run(ctx, 1)
 	t.Cleanup(cancel)
 
-	prev := instagramMediaRetryDelay
-	instagramMediaRetryDelay = 10 * time.Millisecond
-	t.Cleanup(func() { instagramMediaRetryDelay = prev })
+	prev, prevBlock := instagramMediaRetryDelay, instagramStreamBlock
+	instagramMediaRetryDelay, instagramStreamBlock = 10*time.Millisecond, 200*time.Millisecond
+	t.Cleanup(func() { instagramMediaRetryDelay, instagramStreamBlock = prev, prevBlock })
 }
 
 func seedIngestInstagramInbox(t *testing.T, db *sqlx.DB, accountID string, enabled bool) int {

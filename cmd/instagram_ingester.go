@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"time"
 
-	instagramChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/instagram"
 	"github.com/abhinavxd/libredesk/internal/instagram"
 	"github.com/abhinavxd/libredesk/internal/streamqueue"
 )
@@ -23,6 +22,9 @@ const (
 	instagramReclaimMinIdle = time.Minute
 	instagramEnqueueTimeout = 5 * time.Second
 )
+
+// instagramStreamBlock is the stream read block time; zero keeps the queue default. Tests shorten it.
+var instagramStreamBlock time.Duration
 
 // instagramJob is the durable envelope persisted to the stream. Body is the raw Meta POST body, parsed in the worker.
 type instagramJob struct {
@@ -44,6 +46,7 @@ func newInstagramIngester(app *App) (*InstagramIngester, error) {
 		Consumer:     instagramConsumer,
 		Handler:      ing.handle(app),
 		ClaimMinIdle: instagramReclaimMinIdle,
+		Block:        instagramStreamBlock,
 	})
 	if err != nil {
 		return nil, err
@@ -98,18 +101,11 @@ func ensureInstagramIngester(app *App) error {
 		return nil
 	}
 
-	inboxes, err := app.inbox.GetAll()
+	enabled, err := app.instagramCache.enabledInboxes(app)
 	if err != nil {
-		return fmt.Errorf("listing inboxes: %w", err)
+		return err
 	}
-	configured := false
-	for _, rec := range inboxes {
-		if rec.Channel == instagramChannel.ChannelInstagram && rec.Enabled {
-			configured = true
-			break
-		}
-	}
-	if !configured {
+	if len(enabled) == 0 {
 		return nil
 	}
 

@@ -1,11 +1,13 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -55,7 +57,9 @@ func TestRefreshInstagramTokensRenewsSoonExpiring(t *testing.T) {
 func TestRefreshInstagramTokensPartialFailures(t *testing.T) {
 	t.Run("meta error keeps token and does not flag", func(t *testing.T) {
 		app, _, _, _ := newInstagramTestApp(t)
+		var metaCalls atomic.Int32
 		fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			metaCalls.Add(1)
 			w.WriteHeader(http.StatusInternalServerError)
 		}))
 		defer fail.Close()
@@ -68,6 +72,9 @@ func TestRefreshInstagramTokensPartialFailures(t *testing.T) {
 		}
 		if _, flagged := app.inboxAuthErrors.Load(id); flagged || reloads != 0 {
 			t.Fatalf("flagged=%v reloads=%d", flagged, reloads)
+		}
+		if n := metaCalls.Load(); n != 1 {
+			t.Fatalf("meta was called %d times, want 1", n)
 		}
 	})
 	t.Run("reload error still keeps the new token", func(t *testing.T) {
@@ -138,5 +145,76 @@ func TestRefreshInstagramTokensKeepsOldKeyWithoutExpiry(t *testing.T) {
 	c := storedInstagramConfig(t, app, id)
 	if c.AccessToken != "OLD1" || !c.TokenExpiresAt.Equal(expires) || reloads != 0 {
 		t.Fatalf("config=%+v reloads=%d", c, reloads)
+	}
+}
+
+func TestRefreshInstagramTokensStopsWhenCancelled(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	expired := seedInstagramInboxExpiring(t, app, "1002", "OLD2", time.Now().Add(-time.Hour))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	refreshInstagramTokens(ctx, app, func(int) error { return nil })
+	if _, flagged := app.inboxAuthErrors.Load(expired); flagged {
+		t.Fatal("a cancelled run must not touch any inbox")
+	}
+}
+
+// An admin who reconnects while Meta answers a refresh must keep the new key.
+func TestRefreshInstagramTokensKeepsAKeyReconnectedMeanwhile(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	var id int
+	reconnect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfg, _ := json.Marshal(instagramChannel.Config{InstagramID: "1001", Username: "u1001", AccessToken: "RECONNECTED", TokenExpiresAt: time.Now().Add(60 * 24 * time.Hour)})
+		if err := app.inbox.UpdateConfig(id, cfg); err != nil {
+			t.Error(err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"access_token":"REFRESHED","expires_in":5184000}`))
+	}))
+	defer reconnect.Close()
+	app.instagramClient.SetBaseURL(reconnect.URL)
+	id = seedInstagramInboxExpiring(t, app, "1001", "OLD1", time.Now().Add(5*24*time.Hour))
+	reloads := 0
+	refreshInstagramTokens(t.Context(), app, func(int) error { reloads++; return nil })
+	if c := storedInstagramConfig(t, app, id); c.AccessToken != "RECONNECTED" || reloads != 0 {
+		t.Fatalf("config=%+v reloads=%d", c, reloads)
+	}
+}
+
+func TestInstagramAuthFlagSurvivesUnrelatedReloads(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	id := seedInstagramInboxExpiring(t, app, "1001", "OLD1", time.Now().Add(40*24*time.Hour))
+	makeInstagramAuthErrorHook(app)(instagram.Account{InstagramID: "1001"})
+	if !keepInstagramAuthFlag(app, id) {
+		t.Fatal("a save or toggle must not clear the flag")
+	}
+	cfg, _ := json.Marshal(instagramChannel.Config{InstagramID: "1001", Username: "u1001", AccessToken: "NEWKEY", TokenExpiresAt: time.Now().Add(60 * 24 * time.Hour)})
+	if err := app.inbox.UpdateConfig(id, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if keepInstagramAuthFlag(app, id) {
+		t.Fatal("a new key must clear the flag")
+	}
+	// A flag that is not an Instagram one (another channel, or none) is never kept.
+	app.inboxAuthErrors.Store(id, time.Now())
+	if keepInstagramAuthFlag(app, id) {
+		t.Fatal("only Instagram flags are kept")
+	}
+	app.inboxAuthErrors.Delete(id)
+	if keepInstagramAuthFlag(app, id) {
+		t.Fatal("no flag, nothing to keep")
+	}
+}
+
+func TestFlagExpiredInstagramInboxesAtBoot(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	expired := seedInstagramInboxExpiring(t, app, "1001", "OLD1", time.Now().Add(-time.Hour))
+	valid := seedInstagramInboxExpiring(t, app, "1002", "OLD2", time.Now().Add(40*24*time.Hour))
+	flagExpiredInstagramInboxes(app)
+	if _, ok := app.inboxAuthErrors.Load(expired); !ok {
+		t.Fatal("expired inbox not flagged")
+	}
+	if _, ok := app.inboxAuthErrors.Load(valid); ok {
+		t.Fatal("valid inbox flagged")
 	}
 }

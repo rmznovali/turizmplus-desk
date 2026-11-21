@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/abhinavxd/libredesk/internal/instagram"
+	"github.com/abhinavxd/libredesk/internal/streamqueue"
+	wmodels "github.com/abhinavxd/libredesk/internal/webhook/models"
 	"github.com/jmoiron/sqlx"
 )
 
@@ -530,5 +532,119 @@ func TestMarkInstagramSeenCallsMeta(t *testing.T) {
 	got, _ := json.Marshal(fake.sent[0])
 	if string(got) != `{"recipient":{"id":"IGSID1"},"sender_action":"mark_seen"}` {
 		t.Fatalf("body %s", got)
+	}
+}
+
+func TestInstagramEventsWithoutIDsAreDropped(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	seedIngestInstagramInbox(t, db, igAccount, true)
+	for name, ev := range map[string]instagram.ParsedEvent{
+		"message without mid":    igMessage("", "IGSID1", "hi"),
+		"message without sender": igMessage("mid.x", "", "hi"),
+		"echo without mid":       igEcho("", "IGSID1", "hi"),
+		"echo without recipient": igEcho("mid.y", "", "hi"),
+	} {
+		if err := ingestInstagramEvent(t.Context(), app, ev); err != nil {
+			t.Fatalf("%s: %v (a retry cannot fix it)", name, err)
+		}
+	}
+	if n := igCount(t, db, `SELECT COUNT(*) FROM conversation_messages`); n != 0 {
+		t.Fatalf("%d messages stored", n)
+	}
+}
+
+// A retry after a failed insert finds the empty conversation the first attempt created: it must still run the new-conversation rules.
+func TestInstagramRetryIntoEmptyConversationRunsAutomationRules(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	inboxID := seedIngestInstagramInbox(t, db, igAccount, true)
+	if err := ingestInstagramEvent(t.Context(), app, igMessage("mid.first", "IGSID13", "Merhaba")); err != nil {
+		t.Fatal(err)
+	}
+	// Leave what a crashed insert leaves: the conversation without its message.
+	db.MustExec(`DELETE FROM conversation_messages WHERE source_id = 'mid.first'`)
+	var aiUserID int
+	if err := db.Get(&aiUserID, `INSERT INTO users (type, first_name, last_name, email, enabled) VALUES ('ai_assistant', 'Bot', '', 'bot13@example.test', true) RETURNING id`); err != nil {
+		t.Fatal(err)
+	}
+	rules := fmt.Sprintf(`[{"group_operator":"OR","groups":[{"logical_op":"OR","rules":[{"field":"inbox","field_type":"conversation","operator":"equals","value":"%d"}]}],"actions":[{"type":"assign_user","value":["%d"]}]}]`, inboxID, aiUserID)
+	if _, err := db.Exec(`INSERT INTO automation_rules (name, type, events, rules) VALUES ('ig ai retry', 'new_conversation', '{}', $1)`, rules); err != nil {
+		t.Fatal(err)
+	}
+	app.automation.ReloadRules()
+	if err := ingestInstagramEvent(t.Context(), app, igMessage("mid.first", "IGSID13", "Merhaba")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var assigned sql.NullInt64
+		if err := db.Get(&assigned, `SELECT assigned_user_id FROM conversations WHERE inbox_id = $1`, inboxID); err != nil {
+			t.Fatal(err)
+		}
+		if assigned.Valid && int(assigned.Int64) == aiUserID {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the retried message did not run the new-conversation rules: %v", assigned)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestInstagramOversizedStoryHasItsOwnLine(t *testing.T) {
+	app, db, _, fake := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	seedIngestInstagramInbox(t, db, igAccount, true)
+	fake.mediaBody = []byte(strings.Repeat("x", 21<<20))
+	ev := igMessage("mid.bigstory", "IGSID14", "", instagram.ParsedMedia{Kind: instagram.MediaStoryMention, URL: fake.URL + "/media/s.mp4"})
+	if err := ingestInstagramEvent(t.Context(), app, ev); err != nil {
+		t.Fatal(err)
+	}
+	_, content, _ := igMessageRow(t, db, "mid.bigstory")
+	if !strings.Contains(content, app.i18n.T("conversation.instagram.mediaTooLarge")) || strings.Contains(content, app.i18n.T("conversation.instagram.mediaExpired")) {
+		t.Fatalf("content = %q", content)
+	}
+}
+
+func TestInstagramEchoStartedConversationFiresCreatedWebhook(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	seedIngestInstagramInbox(t, db, igAccount, true)
+	hook := igWebhookOf(app)
+	if err := ingestInstagramEvent(t.Context(), app, igEcho("mid.phone.new", "IGSIDNEW", "Merhaba, size yazıyoruz")); err != nil {
+		t.Fatal(err)
+	}
+	if n := hook.count(wmodels.EventConversationCreated); n != 1 {
+		t.Fatalf("conversation.created fired %d times, want 1", n)
+	}
+	// A second phone reply lands in the same conversation and fires nothing more.
+	if err := ingestInstagramEvent(t.Context(), app, igEcho("mid.phone.next", "IGSIDNEW", "Devam")); err != nil {
+		t.Fatal(err)
+	}
+	if n := hook.count(wmodels.EventConversationCreated); n != 1 {
+		t.Fatalf("conversation.created fired %d times after a second reply, want 1", n)
+	}
+}
+
+// A phone reply must never be dead-lettered: on the queue's last attempt it is recorded even though a send still looks in flight.
+func TestInstagramEchoOnLastAttemptIsRecorded(t *testing.T) {
+	prev := instagramEchoWait
+	t.Cleanup(func() { instagramEchoWait = prev })
+	instagramEchoWait = 300 * time.Millisecond
+	run := func(t *testing.T, ctx context.Context) (error, int) {
+		app, db, _, _ := newInstagramTestApp(t)
+		withInstagramIngest(t, app, db)
+		seedIngestInstagramInbox(t, db, igAccount, true)
+		convID, _ := seedIGGuestConversation(t, app, db, "IGSID1")
+		insertIGOutgoing(t, db, convID, "pending", nil)
+		err := ingestInstagramEvent(ctx, app, igEcho("mid.stuck", "IGSID1", "ok"))
+		return err, igCount(t, db, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, convID)
+	}
+	if err, n := run(t, t.Context()); !errors.Is(err, errInstagramEchoPending) || n != 1 {
+		t.Fatalf("earlier attempt: err=%v rows=%d", err, n)
+	}
+	if err, n := run(t, streamqueue.WithLastAttempt(t.Context())); err != nil || n != 2 {
+		t.Fatalf("last attempt: err=%v rows=%d, want the phone reply recorded", err, n)
 	}
 }

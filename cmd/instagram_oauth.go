@@ -251,11 +251,8 @@ func connectInstagramAccount(ctx context.Context, app *App, state, code string, 
 }
 
 func instagramIDOf(in imodels.Inbox) string {
-	var c struct {
-		InstagramID string `json:"instagram_id"`
-	}
-	_ = json.Unmarshal(in.Config, &c)
-	return c.InstagramID
+	cfg, _ := decodeInstagramConfig(in)
+	return cfg.InstagramID
 }
 
 // unsubscribeInstagramAfterDelete stops message delivery for a deleted inbox's account. Best effort.
@@ -265,8 +262,8 @@ func unsubscribeInstagramAfterDelete(app *App, deleted imodels.Inbox) {
 			app.lo.Error("recovered from panic in instagram unsubscribe", "inbox_id", deleted.ID, "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
-	var c instagramChannel.Config
-	if err := json.Unmarshal(deleted.Config, &c); err != nil || c.InstagramID == "" || c.AccessToken == "" {
+	c, err := decodeInstagramConfig(deleted)
+	if err != nil || c.InstagramID == "" || c.AccessToken == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), instagramCallTimeout)

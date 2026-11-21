@@ -61,6 +61,8 @@ type Opts struct {
 	Workers      int
 	MaxAttempts  int
 	ClaimMinIdle time.Duration
+	// Block is how long a worker waits for a new entry per read. Zero means the default; tests shorten it.
+	Block time.Duration
 }
 
 // Queue is a single consumer group over one Redis stream, with a dead-letter stream for poison entries.
@@ -75,6 +77,7 @@ type Queue struct {
 	workers      int
 	maxAttempts  int
 	claimMinIdle time.Duration
+	block        time.Duration
 	ctx          context.Context
 	cancel       context.CancelFunc
 	startMu      sync.Mutex
@@ -108,6 +111,7 @@ func New(opts Opts) (*Queue, error) {
 		workers:      positiveOr(opts.Workers, defaultWorkers),
 		maxAttempts:  positiveOr(opts.MaxAttempts, defaultMaxAttempts),
 		claimMinIdle: positiveOr(opts.ClaimMinIdle, defaultClaimMinIdle),
+		block:        positiveOr(opts.Block, defaultBlock),
 		ctx:          ctx,
 		cancel:       cancel,
 	}
@@ -164,7 +168,7 @@ func (q *Queue) worker(consumer string) {
 			Consumer: consumer,
 			Streams:  []string{q.stream, ">"},
 			Count:    defaultBatch,
-			Block:    defaultBlock,
+			Block:    q.block,
 		}).Result()
 		if err != nil {
 			if errors.Is(err, redis.Nil) || q.ctx.Err() != nil {

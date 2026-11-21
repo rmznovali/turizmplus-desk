@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/abhinavxd/libredesk/internal/instagram"
+	"github.com/abhinavxd/libredesk/internal/ratelimit"
+	"github.com/abhinavxd/libredesk/internal/setting/models"
 	"github.com/abhinavxd/libredesk/internal/streamqueue"
 	"github.com/valyala/fasthttp"
 	"github.com/zerodha/fastglue"
@@ -32,7 +34,9 @@ func igVerifyRequest(app *App, query url.Values) *fastglue.Request {
 }
 
 func igEventRequest(app *App, body, signature string) *fastglue.Request {
+	// Init gives the context the server state that redis calls read through ctx.Done.
 	ctx := &fasthttp.RequestCtx{}
+	ctx.Init(&fasthttp.Request{}, nil, nil)
 	ctx.Request.SetBodyString(body)
 	if signature != "" {
 		ctx.Request.Header.Set("X-Hub-Signature-256", signature)
@@ -274,5 +278,75 @@ func TestInstagramMediaFailureStoresPlaceholderOnLastAttempt(t *testing.T) {
 	_, content, _ := igMessageRow(t, db, "mid.last")
 	if content != "hello\n[image]" {
 		t.Fatalf("content=%q", content)
+	}
+}
+
+// Only posts that fail the signature count towards the limit, so Meta's own deliveries are never refused.
+func TestInstagramBadSignatureIsRateLimitedButMetaIsNot(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	seedIngestInstagramInbox(t, db, igAccount, true)
+	app.rateLimit.AddRule(ratelimit.Rule{Name: instagramBadSignatureRule, Enabled: true, RequestsPerMinute: 2})
+	ing, err := newInstagramIngester(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.instagramIngester.Store(ing)
+	t.Cleanup(ing.Close)
+	body := `{"object":"instagram","entry":[]}`
+	var codes []int
+	for range 4 {
+		r := igEventRequest(app, body, igSign(body, "WRONG"))
+		_ = handleInstagramWebhookEvent(r)
+		codes = append(codes, r.RequestCtx.Response.StatusCode())
+	}
+	if codes[0] != 403 || codes[1] != 403 || codes[2] != 429 || codes[3] != 429 {
+		t.Fatalf("status codes %v, want 403 403 429 429", codes)
+	}
+	for range 5 {
+		r := igEventRequest(app, body, igSign(body, "SECRET1"))
+		if err := handleInstagramWebhookEvent(r); err != nil {
+			t.Fatal(err)
+		}
+		if got := r.RequestCtx.Response.StatusCode(); got != 200 {
+			t.Fatalf("a signed delivery got status %d", got)
+		}
+	}
+}
+
+func TestInstagramWebhookSettingsAreCached(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	first, err := app.instagramCache.appSettings(app)
+	if err != nil || first.AppSecret != "SECRET1" {
+		t.Fatalf("%+v %v", first, err)
+	}
+	if err := app.setting.Update(models.InstagramSettings{AppID: "APP1", AppSecret: "SECRET2", WebhookVerifyToken: "VERIFY1"}); err != nil {
+		t.Fatal(err)
+	}
+	if cached, _ := app.instagramCache.appSettings(app); cached.AppSecret != "SECRET1" {
+		t.Fatalf("the second read hit the database: %+v", cached)
+	}
+	app.instagramCache.resetSettings()
+	if fresh, _ := app.instagramCache.appSettings(app); fresh.AppSecret != "SECRET2" {
+		t.Fatalf("a reset must reload: %+v", fresh)
+	}
+}
+
+func TestInstagramInboxLookupIsCachedAndReset(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	if _, _, err := resolveInstagramInbox(app, igAccount); !errors.Is(err, errNoEnabledInstagramInbox) {
+		t.Fatalf("err = %v", err)
+	}
+	// An empty answer is not kept: a new inbox must be noticed at once.
+	id := seedIngestInstagramInbox(t, db, igAccount, true)
+	if rec, _, err := resolveInstagramInbox(app, igAccount); err != nil || rec.ID != id {
+		t.Fatalf("rec=%d err=%v", rec.ID, err)
+	}
+	db.MustExec(`UPDATE inboxes SET enabled = false WHERE id = $1`, id)
+	if _, _, err := resolveInstagramInbox(app, igAccount); err != nil {
+		t.Fatalf("the lookup was not cached: %v", err)
+	}
+	app.instagramCache.resetInboxes()
+	if _, _, err := resolveInstagramInbox(app, igAccount); !errors.Is(err, errNoEnabledInstagramInbox) {
+		t.Fatalf("a reset must reload: %v", err)
 	}
 }
