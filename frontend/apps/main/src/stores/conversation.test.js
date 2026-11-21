@@ -563,6 +563,16 @@ describe('instagram phone-app replies', () => {
     expect(store.conversations.data[0].last_message_at).toBe('2026-01-01T00:00:05Z')
   })
 
+  it.each([undefined, null, '', 'not a date'])('still updates the preview when last_message_at is %j', lastAt => {
+    const store = setup()
+    store.conversations.data[0].last_message_at = lastAt
+    store.updateConversationLastMessage('conversation-a', {
+      text_content: 'first', created_at: '2026-01-01T00:00:05Z', sender_type: 'contact'
+    })
+    expect(store.conversations.data[0].last_message).toBe('first')
+    expect(store.conversations.data[0].last_message_at).toBe('2026-01-01T00:00:05Z')
+  })
+
   it('does not count a phone-app reply as unread, but counts other system messages', () => {
     const store = setup()
     const client = new WebSocketClient()
