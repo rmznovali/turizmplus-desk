@@ -416,6 +416,8 @@ type queries struct {
 	GetReopenableConversationByContact *sqlx.Stmt `query:"get-latest-reopenable-conversation-by-contact-inbox"`
 	DeleteMessage                      *sqlx.Stmt `query:"delete-message"`
 	DeletePrivateMessage               *sqlx.Stmt `query:"delete-private-message"`
+	HasInFlightOutgoing                *sqlx.Stmt `query:"has-inflight-outgoing"`
+	ApplyInstagramSeen                 *sqlx.Stmt `query:"apply-instagram-seen"`
 
 	// Conversation continuity queries.
 	GetOfflineLiveChatConversations *sqlx.Stmt `query:"get-offline-livechat-conversations"`

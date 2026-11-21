@@ -256,40 +256,45 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
 		return
 	}
 	if message.SenderID != systemUser.ID {
-		conversation, err := m.GetConversation(message.ConversationID, "", "")
-		if err != nil {
-			m.lo.Error("error fetching conversation", "conversation_id", message.ConversationID, "error", err)
-			return
+		m.recordAgentReply(message)
+	}
+}
+
+// recordAgentReply applies the effects of a real team reply: reply timestamps, SLA, the live update and outgoing automation rules.
+func (m *Manager) recordAgentReply(message models.Message) {
+	conversation, err := m.GetConversation(message.ConversationID, "", "")
+	if err != nil {
+		m.lo.Error("error fetching conversation", "conversation_id", message.ConversationID, "error", err)
+		return
+	}
+
+	now := time.Now()
+	nowStr := now.Format(time.RFC3339)
+	wsData := map[string]any{"last_reply_at": nowStr, "waiting_since": nil}
+
+	var isFirstReply bool
+	if err := m.q.UpdateConversationReplyTimestamps.QueryRow(message.ConversationID, now).Scan(&isFirstReply); err != nil {
+		m.lo.Error("error updating conversation reply timestamps", "error", err)
+	} else if isFirstReply {
+		wsData["first_reply_at"] = nowStr
+		// Stamp the first-response SLA immediately.
+		if err := m.slaStore.EvaluateConversationSLA(message.ConversationID); err != nil {
+			m.lo.Error("error evaluating SLA after first reply", "conversation_id", message.ConversationID, "error", err)
 		}
+	}
 
-		now := time.Now()
-		nowStr := now.Format(time.RFC3339)
-		wsData := map[string]any{"last_reply_at": nowStr, "waiting_since": nil}
+	// Mark latest SLA event for next response metric as met.
+	metAt, err := m.slaStore.SetLatestSLAEventMetAt(conversation.AppliedSLAID.Int, sla.MetricNextResponse)
+	if err != nil && !errors.Is(err, sla.ErrLatestSLAEventNotFound) {
+		m.lo.Error("error setting next response SLA event `met_at`", "conversation_id", conversation.ID, "metric", sla.MetricNextResponse, "applied_sla_id", conversation.AppliedSLAID.Int, "error", err)
+	} else if !metAt.IsZero() {
+		wsData["next_response_met_at"] = metAt.Format(time.RFC3339)
+	}
 
-		var isFirstReply bool
-		if err := m.q.UpdateConversationReplyTimestamps.QueryRow(message.ConversationID, now).Scan(&isFirstReply); err != nil {
-			m.lo.Error("error updating conversation reply timestamps", "error", err)
-		} else if isFirstReply {
-			wsData["first_reply_at"] = nowStr
-			// Stamp the first-response SLA immediately.
-			if err := m.slaStore.EvaluateConversationSLA(message.ConversationID); err != nil {
-				m.lo.Error("error evaluating SLA after first reply", "conversation_id", message.ConversationID, "error", err)
-			}
-		}
+	m.BroadcastConversationUpdate(message.ConversationUUID, wsData)
 
-		// Mark latest SLA event for next response metric as met.
-		metAt, err := m.slaStore.SetLatestSLAEventMetAt(conversation.AppliedSLAID.Int, sla.MetricNextResponse)
-		if err != nil && !errors.Is(err, sla.ErrLatestSLAEventNotFound) {
-			m.lo.Error("error setting next response SLA event `met_at`", "conversation_id", conversation.ID, "metric", sla.MetricNextResponse, "applied_sla_id", conversation.AppliedSLAID.Int, "error", err)
-		} else if !metAt.IsZero() {
-			wsData["next_response_met_at"] = metAt.Format(time.RFC3339)
-		}
-
-		m.BroadcastConversationUpdate(message.ConversationUUID, wsData)
-
-		if message.ShouldEvaluateAutomation(systemUser.ID) {
-			m.automation.EvaluateConversationUpdateRulesByID(message.ConversationID, "", amodels.EventConversationMessageOutgoing, umodels.User{ID: message.SenderID})
-		}
+	if !message.IsAutomated() {
+		m.automation.EvaluateConversationUpdateRulesByID(message.ConversationID, "", amodels.EventConversationMessageOutgoing, umodels.User{ID: message.SenderID})
 	}
 }
 

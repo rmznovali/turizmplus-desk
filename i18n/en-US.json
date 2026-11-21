@@ -792,6 +792,7 @@
   "conversation.filters.tooManyGroups": "Too many filter groups. A view can have at most {max}. Remove the extra groups and save again.",
   "conversation.hideQuotedText": "Hide quoted text",
   "conversation.instagram.mediaExpired": "Instagram no longer has this media, so it could not be saved.",
+  "conversation.instagram.sentFromApp": "Sent from Instagram app",
   "conversation.instagram.sharedPost": "Shared a post: {link}",
   "conversation.instagram.sharedReel": "Shared a reel: {link}",
   "conversation.instagram.sharedStory": "Shared a story: {link}",

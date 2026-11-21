@@ -363,3 +363,126 @@ func TestIsPermanentInstagramMediaError(t *testing.T) {
 		}
 	}
 }
+
+func igEcho(mid, guest, text string) instagram.ParsedEvent {
+	ev := igMessage(mid, guest, text)
+	ev.Kind = instagram.EventEcho
+	return ev
+}
+
+// seedIGGuestConversation ingests one guest message and returns the conversation id and the guest's contact id.
+func seedIGGuestConversation(t *testing.T, app *App, db *sqlx.DB, guest string) (convID, contactID int) {
+	t.Helper()
+	if err := ingestInstagramEvent(t.Context(), app, igMessage("mid.guest."+guest, guest, "Merhaba")); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT c.id, c.contact_id FROM conversations c JOIN contact_channel_identities i ON i.contact_id = c.contact_id WHERE i.identifier = $1`, guest).Scan(&convID, &contactID); err != nil {
+		t.Fatal(err)
+	}
+	return
+}
+
+func insertIGOutgoing(t *testing.T, db *sqlx.DB, convID int, status string, source any) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO conversation_messages (type, status, conversation_id, content, text_content, sender_id, sender_type, private, content_type, source_id, meta)
+		VALUES ('outgoing', $1, $2, 'ok', 'ok', (SELECT id FROM users WHERE email = 'System'), 'agent', false, 'text', $3, '{}')`, status, convID, source); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInstagramEchoOfOwnSendIsSkipped(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	seedIngestInstagramInbox(t, db, igAccount, true)
+	convID, _ := seedIGGuestConversation(t, app, db, "IGSID1")
+	insertIGOutgoing(t, db, convID, "sent", "mid.out.1")
+	if err := ingestInstagramEvent(t.Context(), app, igEcho("mid.out.1", "IGSID1", "ok")); err != nil {
+		t.Fatal(err)
+	}
+	if n := igCount(t, db, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, convID); n != 1 {
+		t.Fatalf("outgoing rows = %d, want 1", n)
+	}
+}
+
+func TestInstagramEchoFromPhoneIsTeamReply(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	seedIngestInstagramInbox(t, db, igAccount, true)
+	convID, _ := seedIGGuestConversation(t, app, db, "IGSID1")
+	if err := ingestInstagramEvent(t.Context(), app, igEcho("mid.phone.1", "IGSID1", "Evet müsait")); err != nil {
+		t.Fatal(err)
+	}
+	var row struct {
+		Content, Status, Sender string
+		App                     bool
+	}
+	if err := db.Get(&row, `SELECT m.content AS content, m.status AS status, u.email AS sender, (m.meta->>'instagram_app_reply') = 'true' AS app
+		FROM conversation_messages m JOIN users u ON u.id = m.sender_id WHERE m.conversation_id = $1 AND m.type = 'outgoing'`, convID); err != nil {
+		t.Fatal(err)
+	}
+	var first, waiting sql.NullTime
+	if err := db.QueryRow(`SELECT first_reply_at, waiting_since FROM conversations WHERE id = $1`, convID).Scan(&first, &waiting); err != nil {
+		t.Fatal(err)
+	}
+	pending := igCount(t, db, `SELECT COUNT(*) FROM conversation_messages WHERE status = 'pending'`)
+	if row.Content != "Evet müsait" || row.Status != "sent" || row.Sender != "System" || !row.App || !first.Valid || waiting.Valid || pending != 0 {
+		t.Fatalf("row=%+v first=%v waiting=%v pending=%d", row, first, waiting, pending)
+	}
+}
+
+func TestInstagramEchoWaitsForInFlightSend(t *testing.T) {
+	prev := instagramEchoWait
+	t.Cleanup(func() { instagramEchoWait = prev })
+	run := func(t *testing.T, storeMid bool) error {
+		app, db, _, _ := newInstagramTestApp(t)
+		withInstagramIngest(t, app, db)
+		seedIngestInstagramInbox(t, db, igAccount, true)
+		convID, _ := seedIGGuestConversation(t, app, db, "IGSID1")
+		insertIGOutgoing(t, db, convID, "pending", nil)
+		instagramEchoWait = time.Second
+		errCh := make(chan error, 1)
+		go func() { errCh <- ingestInstagramEvent(t.Context(), app, igEcho("mid.race", "IGSID1", "ok")) }()
+		if storeMid {
+			time.Sleep(300 * time.Millisecond)
+			if _, err := db.Exec(`UPDATE conversation_messages SET source_id = 'mid.race', status = 'sent' WHERE conversation_id = $1 AND type = 'outgoing'`, convID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		err := <-errCh
+		if n := igCount(t, db, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, convID); n != 1 {
+			t.Fatalf("outgoing rows = %d, want 1", n)
+		}
+		return err
+	}
+	t.Run("mid stored while waiting", func(t *testing.T) {
+		if err := run(t, true); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("send never finishes", func(t *testing.T) {
+		if err := run(t, false); !errors.Is(err, errInstagramEchoPending) {
+			t.Fatalf("err = %v, want errInstagramEchoPending", err)
+		}
+	})
+}
+
+func TestInstagramSeenMarksRead(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	seedIngestInstagramInbox(t, db, igAccount, true)
+	convID, _ := seedIGGuestConversation(t, app, db, "IGSID1")
+	insertIGOutgoing(t, db, convID, "sent", "mid.out.1")
+	for _, mid := range []string{"mid.out.1", ""} {
+		ev := instagram.ParsedEvent{Kind: instagram.EventSeen, AccountID: igAccount, GuestID: "IGSID1", MID: mid, Timestamp: time.Now()}
+		if err := ingestInstagramEvent(t.Context(), app, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var status string
+	if err := db.Get(&status, `SELECT COALESCE(meta->>'provider_status', '') FROM conversation_messages WHERE source_id = 'mid.out.1'`); err != nil {
+		t.Fatal(err)
+	}
+	if status != "read" {
+		t.Fatalf("provider_status = %q", status)
+	}
+}

@@ -1418,3 +1418,22 @@ WHERE id = $1;
 
 -- name: assign-proactive-team
 UPDATE conversations SET assigned_team_id = NULLIF($2, 0) WHERE id = $1;
+
+-- name: has-inflight-outgoing
+-- A reply we queued but whose provider message id is not stored yet.
+SELECT EXISTS (
+  SELECT 1 FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id
+  WHERE c.contact_id = $1 AND c.inbox_id = $2 AND m.type = 'outgoing' AND m.private = false
+    AND m.source_id IS NULL AND m.status IN ('pending', 'sent') AND m.created_at > NOW() - INTERVAL '2 minutes');
+
+-- name: apply-instagram-seen
+-- Instagram names the newest message the guest read, so everything we sent before it is read too.
+WITH target AS (SELECT conversation_id, created_at FROM conversation_messages WHERE source_id = $1 LIMIT 1)
+UPDATE conversation_messages m
+SET meta = COALESCE(m.meta, '{}'::jsonb) || $2::jsonb, updated_at = NOW()
+FROM target, conversations c
+WHERE m.conversation_id = target.conversation_id AND c.id = m.conversation_id
+  AND m.type = 'outgoing' AND m.private = false AND m.status = 'sent'
+  AND m.created_at <= target.created_at
+  AND COALESCE(m.meta->>'provider_status', '') NOT IN ('read', 'failed')
+RETURNING m.uuid, c.uuid AS conversation_uuid, m.meta;

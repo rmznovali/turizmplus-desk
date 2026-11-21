@@ -26,10 +26,13 @@ const (
 	instagramMediaMaxAttempts    = 3
 	instagramProfileTimeout      = 10 * time.Second
 	instagramUnsupportedPreview  = "[unsupported Instagram message]"
+	instagramEchoPoll            = 250 * time.Millisecond
 )
 
 var (
 	errNoEnabledInstagramInbox = errors.New("no enabled instagram inbox for event")
+	errInstagramEchoPending    = errors.New("instagram echo is waiting for an in-flight send")
+	instagramEchoWait          = 2 * time.Second // var so tests can shorten it
 
 	// instagramGuestLocks serializes the events of one guest, so a redelivered mid cannot be stored twice.
 	instagramGuestLocks = &keyedLock{entries: make(map[string]*keyedLockEntry)}
@@ -59,6 +62,10 @@ func ingestInstagramEvent(ctx context.Context, app *App, ev instagram.ParsedEven
 	switch ev.Kind {
 	case instagram.EventMessage:
 		return ingestInstagramMessage(ctx, app, ev)
+	case instagram.EventEcho:
+		return ingestInstagramEcho(ctx, app, ev)
+	case instagram.EventSeen:
+		return applyInstagramSeenEvent(app, ev)
 	default:
 		app.lo.Debug("ignoring instagram event kind", "kind", ev.Kind, "mid", ev.MID)
 		return nil
@@ -172,6 +179,117 @@ func ingestInstagramMessage(ctx context.Context, app *App, ev instagram.ParsedEv
 		return fmt.Errorf("processing instagram message: %w", err)
 	}
 	return nil
+}
+
+// ingestInstagramEcho stores a reply staff sent from the Instagram phone app as a team reply.
+// The echo of a reply sent from this Desk is skipped: it either already has its mid stored, or the send is still in flight.
+func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent) error {
+	if ev.MID == "" || ev.GuestID == "" {
+		return errors.New("missing instagram message id or recipient")
+	}
+
+	inbRec, cfg, err := resolveInstagramInbox(app, ev.AccountID)
+	if errors.Is(err, errNoEnabledInstagramInbox) {
+		app.lo.Warn("dropping instagram echo: no enabled inbox for account", "account_id", ev.AccountID, "mid", ev.MID)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("resolving inbox: %w", err)
+	}
+	inboxID := inbRec.ID
+
+	defer instagramGuestLocks.lock(ev.AccountID + ":" + ev.GuestID)()
+
+	if exists, err := app.conversation.MessageExists(ev.MID); err != nil {
+		return fmt.Errorf("checking duplicate: %w", err)
+	} else if exists {
+		return nil
+	}
+
+	contactID, err := upsertInstagramContact(ctx, app, cfg, ev.GuestID)
+	if err != nil {
+		return fmt.Errorf("resolving contact: %w", err)
+	}
+
+	inFlight, err := app.conversation.HasInFlightOutgoing(contactID, inboxID)
+	if err != nil {
+		return fmt.Errorf("checking in-flight send: %w", err)
+	}
+	for deadline := time.Now().Add(instagramEchoWait); inFlight; {
+		if exists, err := app.conversation.MessageExists(ev.MID); err != nil {
+			return fmt.Errorf("checking duplicate: %w", err)
+		} else if exists {
+			return nil
+		}
+		if inFlight, err = app.conversation.HasInFlightOutgoing(contactID, inboxID); err != nil {
+			return fmt.Errorf("checking in-flight send: %w", err)
+		}
+		if !inFlight {
+			break
+		}
+		if !time.Now().Before(deadline) {
+			return errInstagramEchoPending
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(instagramEchoPoll):
+		}
+	}
+
+	results, err := fetchInstagramMedia(ctx, app, ev.Media)
+	if err != nil {
+		return fmt.Errorf("downloading instagram media: %w", err)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	defer instagramConversationLocks.lock(strconv.Itoa(contactID) + ":" + strconv.Itoa(inboxID))()
+
+	content := instagramMessageContent(app, ev, results)
+
+	conversationID, conversationUUID, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID)
+	if errors.Is(err, sql.ErrNoRows) && inbRec.ReopenWindowHours > 0 {
+		conversationID, conversationUUID, err = app.conversation.GetReopenableConversationForContact(contactID, inboxID, inbRec.ReopenWindowHours)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		conversationID, conversationUUID, err = app.conversation.CreateConversation(contactID, inboxID, content, time.Now(), "", false, nil, nil, 0, 0)
+		if err != nil {
+			return fmt.Errorf("creating conversation: %w", err)
+		}
+	} else if err != nil {
+		return fmt.Errorf("looking up conversation: %w", err)
+	}
+
+	var attachments attachment.Attachments
+	for _, r := range results {
+		if r.Attachment != nil {
+			attachments = append(attachments, *r.Attachment)
+		}
+	}
+
+	if _, err := app.conversation.RecordInstagramAppReply(cmodels.Message{
+		Channel:          instagramChannel.ChannelInstagram,
+		ConversationID:   conversationID,
+		ConversationUUID: conversationUUID,
+		InboxID:          inboxID,
+		Content:          content,
+		ContentType:      cmodels.ContentTypeText,
+		SourceID:         null.StringFrom(ev.MID),
+		Attachments:      attachments,
+	}); err != nil {
+		return fmt.Errorf("recording instagram app reply: %w", err)
+	}
+	return nil
+}
+
+// applyInstagramSeenEvent marks our messages the guest has read.
+func applyInstagramSeenEvent(app *App, ev instagram.ParsedEvent) error {
+	if ev.MID == "" {
+		return nil
+	}
+	return app.conversation.ApplyInstagramSeen(ev.MID, ev.Timestamp)
 }
 
 // resolveInstagramInbox finds the enabled inbox of a professional account. A GetAll failure is retryable, unlike an unknown account.
