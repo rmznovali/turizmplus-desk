@@ -400,3 +400,27 @@ func TestQueuePermanentFailureLogsOneErrorLine(t *testing.T) {
 		t.Fatalf("a permanent failure had no retries, the line must not print max_attempts:\n%s", buf.String())
 	}
 }
+
+func TestQueuePermanentFailureLogsTheReasonWhenDeadLetteringFails(t *testing.T) {
+	mr := miniredis.RunT(t)
+	q := testQueue(t, mr, Opts{
+		Workers: 1,
+		Handler: func(_ context.Context, _ []byte) error { return fmt.Errorf("unparseable body: %w", ErrPermanent) },
+	})
+	var buf bytes.Buffer
+	lo := logf.New(logf.Opts{Level: logf.ErrorLevel, Writer: &buf})
+	q.lo = &lo
+	// A string at the dead-letter key makes the XADD fail.
+	if err := mr.Set(q.deadStream, "not a stream"); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Enqueue(context.Background(), []byte("poison")); err != nil {
+		t.Fatalf("Enqueue: %v", err)
+	}
+
+	q.process("w0", readOne(t, q, "w0"), 1)
+
+	if !strings.Contains(buf.String(), "unparseable body") {
+		t.Fatalf("the handler's reason is missing from the log:\n%s", buf.String())
+	}
+}

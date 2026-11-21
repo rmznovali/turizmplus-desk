@@ -204,3 +204,8 @@ requests_per_minute = 100
 [rate_limit.media]
 enabled = true
 requests_per_minute = 300
+
+# Instagram webhook posts. Only requests that fail the signature check count, Meta's own deliveries are never limited.
+[rate_limit.instagram_webhook]
+enabled = true
+requests_per_minute = 60

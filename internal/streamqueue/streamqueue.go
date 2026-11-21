@@ -308,6 +308,8 @@ func (q *Queue) process(consumer string, msg redis.XMessage, attempt int) {
 		if errors.Is(err, ErrPermanent) {
 			if q.moveToDead(msg) {
 				q.lo.Error("stream handler reported a permanent failure, entry dead-lettered", "stream", q.stream, "dead_stream", q.deadStream, "id", msg.ID, "error", err)
+			} else {
+				q.lo.Error("stream handler reported a permanent failure, entry could not be dead-lettered", "stream", q.stream, "id", msg.ID, "error", err)
 			}
 			return
 		}
