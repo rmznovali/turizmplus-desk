@@ -25,6 +25,7 @@ const (
 	MediaFile         = "file"
 	MediaStoryMention = "story_mention"
 	MediaStoryReply   = "story_reply"
+	MediaStoryShare   = "story_share"
 	MediaPost         = "post"
 	MediaReel         = "reel"
 )
@@ -151,6 +152,10 @@ func parseMedia(msg *Message) []ParsedMedia {
 			media = append(media, ParsedMedia{Kind: a.Type, URL: u})
 		case "story_mention":
 			media = append(media, ParsedMedia{Kind: MediaStoryMention, URL: u})
+		case "story", "ig_story":
+			if u != "" {
+				media = append(media, ParsedMedia{Kind: MediaStoryShare, URL: u})
+			}
 		case "ig_reel", "reel":
 			media = append(media, ParsedMedia{Kind: MediaReel, URL: u})
 		case "ig_post":

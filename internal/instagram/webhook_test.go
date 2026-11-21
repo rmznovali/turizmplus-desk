@@ -107,3 +107,33 @@ func TestVerifySignature(t *testing.T) {
 		t.Fatal("sha1 prefix accepted")
 	}
 }
+
+func TestEventsAttachmentMapping(t *testing.T) {
+	cases := []struct {
+		typ  string
+		want []ParsedMedia
+	}{
+		{"image", []ParsedMedia{{Kind: MediaImage, URL: "https://cdn/a"}}},
+		{"video", []ParsedMedia{{Kind: MediaVideo, URL: "https://cdn/a"}}},
+		{"audio", []ParsedMedia{{Kind: MediaAudio, URL: "https://cdn/a"}}},
+		{"file", []ParsedMedia{{Kind: MediaFile, URL: "https://cdn/a"}}},
+		{"share", []ParsedMedia{{Kind: MediaPost, URL: "https://cdn/a"}}},
+		{"ig_post", []ParsedMedia{{Kind: MediaPost, URL: "https://cdn/a"}}},
+		{"ig_reel", []ParsedMedia{{Kind: MediaReel, URL: "https://cdn/a"}}},
+		{"reel", []ParsedMedia{{Kind: MediaReel, URL: "https://cdn/a"}}},
+		{"story_mention", []ParsedMedia{{Kind: MediaStoryMention, URL: "https://cdn/a"}}},
+		{"story", []ParsedMedia{{Kind: MediaStoryShare, URL: "https://cdn/a"}}},
+		{"ig_story", []ParsedMedia{{Kind: MediaStoryShare, URL: "https://cdn/a"}}},
+		{"media", nil},
+	}
+	for _, c := range cases {
+		got := eventsOf(t, `{"mid":"m1","attachments":[{"type":"`+c.typ+`","payload":{"url":"https://cdn/a"}}]}`)
+		if len(got) != 1 || !reflect.DeepEqual(got[0].Media, c.want) {
+			t.Errorf("%s: got %+v, want %+v", c.typ, got, c.want)
+		}
+	}
+	got := eventsOf(t, `{"mid":"m2","attachments":[{"type":"story","payload":{}}]}`)
+	if len(got) != 1 || len(got[0].Media) != 0 || !got[0].Unsupported {
+		t.Errorf("story without url: %+v", got)
+	}
+}
