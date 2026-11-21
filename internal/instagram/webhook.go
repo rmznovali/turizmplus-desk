@@ -30,7 +30,7 @@ const (
 	MediaReel         = "reel"
 )
 
-type ParsedMedia struct{ Kind, URL, Title string }
+type ParsedMedia struct{ Kind, URL string }
 
 type ParsedEvent struct {
 	Kind        EventKind
@@ -79,8 +79,7 @@ type Message struct {
 type Attachment struct {
 	Type    string `json:"type"`
 	Payload struct {
-		URL   string `json:"url"`
-		Title string `json:"title"`
+		URL string `json:"url"`
 	} `json:"payload"`
 }
 
@@ -159,7 +158,7 @@ func parseMedia(msg *Message) []ParsedMedia {
 		case "ig_reel", "reel":
 			media = append(media, ParsedMedia{Kind: MediaReel, URL: u})
 		case "ig_post":
-			media = append(media, ParsedMedia{Kind: MediaPost, URL: u, Title: a.Payload.Title})
+			media = append(media, ParsedMedia{Kind: MediaPost, URL: u})
 		case "share":
 			if !hasIGPost {
 				media = append(media, ParsedMedia{Kind: MediaPost, URL: u})

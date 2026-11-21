@@ -354,14 +354,22 @@ func transportError(err error) error {
 	if errors.As(err, &ue) {
 		err = ue.Err
 	}
-	return fmt.Errorf("calling instagram api: %s", err.Error())
+	return fmt.Errorf("calling instagram api: %w", err)
 }
 
 func parseAPIError(statusCode int, respBody []byte) error {
 	var env apiErrorEnvelope
-	if err := json.Unmarshal(respBody, &env); err != nil || env.Error.Message == "" {
-		return &APIError{StatusCode: statusCode, Message: fmt.Sprintf("instagram api returned status %d", statusCode)}
+	if err := json.Unmarshal(respBody, &env); err == nil && env.Error.Message != "" {
+		env.Error.StatusCode = statusCode
+		return &env.Error
 	}
-	env.Error.StatusCode = statusCode
-	return &env.Error
+	// api.instagram.com answers with a flat error instead of the Graph envelope.
+	var flat struct {
+		Type    string `json:"error_type"`
+		Message string `json:"error_message"`
+	}
+	if err := json.Unmarshal(respBody, &flat); err == nil && flat.Message != "" {
+		return &APIError{StatusCode: statusCode, Message: flat.Message, Type: flat.Type}
+	}
+	return &APIError{StatusCode: statusCode, Message: fmt.Sprintf("instagram api returned status %d", statusCode)}
 }

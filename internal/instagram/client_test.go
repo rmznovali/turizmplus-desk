@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -155,9 +156,12 @@ func TestGetMe(t *testing.T) {
 }
 
 func TestSubscribeAndUnsubscribe(t *testing.T) {
+	var mu sync.Mutex
 	var methods []string
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		methods = append(methods, r.Method)
+		mu.Unlock()
 		expect(t, r, r.Method, "/v26.0/17841400000000001/subscribed_apps")
 		expectBearer(t, r)
 		if r.URL.Query().Get("subscribed_fields") != "messages,messaging_seen" {
@@ -171,6 +175,8 @@ func TestSubscribeAndUnsubscribe(t *testing.T) {
 	if err := c.Unsubscribe(context.Background(), acc); err != nil {
 		t.Fatal(err)
 	}
+	mu.Lock()
+	defer mu.Unlock()
 	if strings.Join(methods, ",") != "POST,DELETE" {
 		t.Fatalf("methods = %v", methods)
 	}
@@ -346,5 +352,52 @@ func TestDownloadMediaStopsAfterTooManyRedirects(t *testing.T) {
 	}
 	if n > maxRedirects+1 {
 		t.Fatalf("followed %d requests", n)
+	}
+}
+
+func TestExchangeCodeKeepsFlatErrorReason(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 400, `{"error_type":"OAuthException","code":400,"error_message":"Matching code was not found or was already used"}`)
+	})
+	_, err := c.ExchangeCode(context.Background(), "APP1", "SECRET1", "https://desk.example.com/cb", "CODE1")
+	var ae *APIError
+	if !errors.As(err, &ae) || ae.StatusCode != 400 {
+		t.Fatalf("got %v", err)
+	}
+	if err.Error() != "Matching code was not found or was already used" || ae.Type != "OAuthException" {
+		t.Fatalf("err = %q, type = %q", err.Error(), ae.Type)
+	}
+}
+
+func TestTransportErrorKeepsChain(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := c.RefreshToken(ctx, "SECRETTOKEN"); !errors.Is(err, context.Canceled) || strings.Contains(err.Error(), "SECRETTOKEN") {
+		t.Fatalf("canceled: %v", err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	if _, err := c.RefreshToken(ctx, "SECRETTOKEN"); !errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "SECRETTOKEN") {
+		t.Fatalf("deadline: %v", err)
+	}
+}
+
+func TestDownloadMediaLimitsAChunkedBody(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		// Flushing before the end sends the body chunked, with no Content-Length.
+		w.Header().Set("Content-Type", "image/jpeg")
+		_, _ = w.Write([]byte("0123456789"))
+		w.(http.Flusher).Flush()
+		_, _ = w.Write([]byte("0123456789"))
+	})
+	if _, _, err := c.DownloadMedia(context.Background(), c.baseURL+"/media/a.jpg", 15); !errors.Is(err, ErrMediaTooLarge) {
+		t.Fatalf("expected ErrMediaTooLarge, got %v", err)
+	}
+	body, _, err := c.DownloadMedia(context.Background(), c.baseURL+"/media/a.jpg", 20)
+	if err != nil || len(body) != 20 {
+		t.Fatalf("got %d bytes, %v", len(body), err)
 	}
 }

@@ -46,7 +46,7 @@ func TestEventsMessageEchoSeen(t *testing.T) {
 
 func TestEventsSharedPostOnce(t *testing.T) {
 	got := eventsOf(t, `{"mid":"m1","attachments":[{"type":"share","payload":{"url":"https://x/p"}},{"type":"ig_post","payload":{"url":"https://cdn/p.jpg","title":"Villa"}}]}`)
-	want := []ParsedMedia{{Kind: MediaPost, URL: "https://cdn/p.jpg", Title: "Villa"}}
+	want := []ParsedMedia{{Kind: MediaPost, URL: "https://cdn/p.jpg"}}
 	if len(got) != 1 || !reflect.DeepEqual(got[0].Media, want) {
 		t.Fatalf("got %+v", got)
 	}
