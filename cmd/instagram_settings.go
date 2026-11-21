@@ -58,6 +58,20 @@ func mergeInstagramSettings(cur, req models.InstagramSettings) models.InstagramS
 	return req
 }
 
+// validateInstagramSettings trims the app id and returns the i18n key of the first problem, or "".
+func validateInstagramSettings(req *models.InstagramSettings) string {
+	req.AppID = strings.TrimSpace(req.AppID)
+	for _, c := range req.AppID {
+		if c < '0' || c > '9' {
+			return "admin.instagram.appID.invalid"
+		}
+	}
+	if req.WebhookVerifyToken != "" && !strings.Contains(req.WebhookVerifyToken, stringutil.PasswordDummy) && len(req.WebhookVerifyToken) < minInstagramVerifyTokenLen {
+		return "admin.instagram.verifyToken.tooShort"
+	}
+	return ""
+}
+
 func handleGetInstagramSettings(r *fastglue.Request) error {
 	app := r.Context.(*App)
 	s, err := loadInstagramSettings(app)
@@ -84,14 +98,8 @@ func handleUpdateInstagramSettings(r *fastglue.Request) error {
 	if err := r.Decode(&req, "json"); err != nil {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.badRequest"), nil, envelope.InputError)
 	}
-	req.AppID = strings.TrimSpace(req.AppID)
-	for _, c := range req.AppID {
-		if c < '0' || c > '9' {
-			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("admin.instagram.appID.invalid"), nil, envelope.InputError)
-		}
-	}
-	if req.WebhookVerifyToken != "" && !strings.Contains(req.WebhookVerifyToken, stringutil.PasswordDummy) && len(req.WebhookVerifyToken) < minInstagramVerifyTokenLen {
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("admin.instagram.verifyToken.tooShort"), nil, envelope.InputError)
+	if key := validateInstagramSettings(&req); key != "" {
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T(key), nil, envelope.InputError)
 	}
 	cur, err := loadInstagramSettings(app)
 	if err != nil {

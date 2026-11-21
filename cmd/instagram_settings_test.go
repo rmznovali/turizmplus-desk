@@ -33,12 +33,46 @@ func TestMaskAndMergeInstagramSettings(t *testing.T) {
 	if got != (models.InstagramSettings{AppID: "222", AppSecret: "S1", WebhookVerifyToken: "V1"}) {
 		t.Fatalf("%+v", got)
 	}
+	got = mergeInstagramSettings(cur, models.InstagramSettings{AppID: "222", AppSecret: "S2", WebhookVerifyToken: "V2-long-enough-token"})
+	if got != (models.InstagramSettings{AppID: "222", AppSecret: "S2", WebhookVerifyToken: "V2-long-enough-token"}) {
+		t.Fatalf("a new secret must replace the stored one: %+v", got)
+	}
+}
+
+func TestValidateInstagramSettings(t *testing.T) {
+	long := strings.Repeat("v", minInstagramVerifyTokenLen)
+	for _, tc := range []struct {
+		name  string
+		req   models.InstagramSettings
+		want  string
+		appID string
+	}{
+		{"letters in app id", models.InstagramSettings{AppID: "abc"}, "admin.instagram.appID.invalid", ""},
+		{"app id is trimmed", models.InstagramSettings{AppID: " 123 "}, "", "123"},
+		{"short token", models.InstagramSettings{AppID: "123", WebhookVerifyToken: "short"}, "admin.instagram.verifyToken.tooShort", ""},
+		{"masked token", models.InstagramSettings{AppID: "123", WebhookVerifyToken: strings.Repeat("•", 10)}, "", "123"},
+		{"empty everything", models.InstagramSettings{}, "", ""},
+		{"long token", models.InstagramSettings{AppID: "123", WebhookVerifyToken: long}, "", "123"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := tc.req
+			if got := validateInstagramSettings(&req); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if tc.want == "" && req.AppID != tc.appID {
+				t.Fatalf("app id = %q, want %q", req.AppID, tc.appID)
+			}
+		})
+	}
 }
 
 func TestInstagramSecretsEncryptedAtRest(t *testing.T) {
 	db := testutil.NewDB(t, "cmd_instagram_settings")
 	lo := logf.New(logf.Opts{Level: logf.FatalLevel})
-	s, _ := setting.New(setting.Opts{DB: db, Lo: &lo, EncryptionKey: "0123456789abcdef0123456789abcdef"})
+	s, err := setting.New(setting.Opts{DB: db, Lo: &lo, EncryptionKey: "0123456789abcdef0123456789abcdef"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := s.Update(models.InstagramSettings{AppID: "111", AppSecret: "S1", WebhookVerifyToken: "V1"}); err != nil {
 		t.Fatal(err)
 	}
