@@ -610,3 +610,48 @@ func TestInstagramAppReplyAnswersALateStoredGuestMessage(t *testing.T) {
 		t.Fatalf("the phone answer did not count: waiting=%v sla=%v", waiting, m.slaStore.(*recordingSLA).metrics)
 	}
 }
+
+// A guest message stored while a phone reply is being recorded must stay the last message.
+func TestInstagramAppReplyCannotOverwriteAGuestMessageStoredMeanwhile(t *testing.T) {
+	m, db, conv := newInstagramConversationTest(t)
+	oldAt := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	db.MustExec(`UPDATE conversations SET last_message_at = $2, last_inbound_at = $2, last_message = 'Eski', last_message_sender = 'contact' WHERE id = $1`, conv.ID, oldAt)
+	guestDone := make(chan struct{})
+	instagramReplyAfterRead = func() {
+		go func() {
+			defer close(guestDone)
+			guest := models.Message{Channel: "instagram", ConversationID: conv.ID, ConversationUUID: conv.UUID, SenderID: conv.ContactID, SenderType: models.SenderTypeContact,
+				Type: models.MessageIncoming, Status: models.MessageStatusReceived, InboxID: conv.InboxID, Content: "Yeni", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.guest.meanwhile")}
+			if err := m.InsertMessage(&guest); err != nil {
+				t.Error(err)
+			}
+		}()
+		// The guest insert has had time to run: with the row locked it waits, without a lock it is done.
+		time.Sleep(300 * time.Millisecond)
+	}
+	t.Cleanup(func() { instagramReplyAfterRead = nil })
+	if _, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Phone", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.meanwhile"), Channel: "instagram"}, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	<-guestDone
+	var last, sender string
+	if err := db.QueryRow(`SELECT last_message, last_message_sender FROM conversations WHERE id = $1`, conv.ID).Scan(&last, &sender); err != nil {
+		t.Fatal(err)
+	}
+	if last != "Yeni" || sender != "contact" {
+		t.Fatalf("last message = %q by %q, want the guest message", last, sender)
+	}
+}
+
+func TestNewMessageBroadcastFlagsInstagramAppReplies(t *testing.T) {
+	conv := &models.ConversationListItem{}
+	app := &models.Message{Meta: json.RawMessage(`{"` + InstagramAppReplyMetaKey + `":true}`)}
+	normal := &models.Message{Meta: json.RawMessage(`{"echo_id":"e1"}`)}
+	if got := newMessageBroadcastData(app, conv, "x"); got["instagram_app_reply"] != true {
+		t.Fatalf("an app reply is not flagged: %v", got)
+	}
+	got := newMessageBroadcastData(normal, conv, "x")
+	if _, ok := got["instagram_app_reply"]; ok || got["echo_id"] != "e1" {
+		t.Fatalf("a normal message must not carry the flag: %v", got)
+	}
+}

@@ -663,6 +663,10 @@ DO UPDATE SET
     updated_at = GREATEST(conversation_last_seen.updated_at + INTERVAL '1 microsecond', clock_timestamp())
 RETURNING last_seen_at, (EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint AS read_version;
 
+-- name: lock-conversation-for-app-reply
+-- Locks the row until the transaction ends, so a guest message cannot slip in between a phone reply's checks and its save.
+SELECT last_message_at, last_inbound_at FROM conversations WHERE id = $1 FOR UPDATE;
+
 -- name: update-conversation-last-message
 -- $1=id, $2=uuid, $3=content, $4=sender_type, $5=timestamp, $6=message_type, $7=private, $8=sender_id
 UPDATE conversations SET

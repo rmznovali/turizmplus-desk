@@ -370,6 +370,7 @@ type queries struct {
 	UpdateConversationPriority          *sqlx.Stmt `query:"update-conversation-priority"`
 	UpdateConversationStatus            *sqlx.Stmt `query:"update-conversation-status"`
 	UpdateConversationLastMessage       *sqlx.Stmt `query:"update-conversation-last-message"`
+	LockConversationForAppReply         *sqlx.Stmt `query:"lock-conversation-for-app-reply"`
 	InsertConversationParticipant       *sqlx.Stmt `query:"insert-conversation-participant"`
 	InsertConversation                  *sqlx.Stmt `query:"insert-conversation"`
 	AddConversationTags                 *sqlx.Stmt `query:"add-conversation-tags"`

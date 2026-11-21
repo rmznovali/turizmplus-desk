@@ -37,6 +37,9 @@ const instagramReplyGroupKey = "instagram_reply_group"
 // InstagramAppReplyMetaKey marks an outgoing message that staff sent from the Instagram phone app.
 const InstagramAppReplyMetaKey = "instagram_app_reply"
 
+// instagramReplyAfterRead is a test seam, run once RecordInstagramAppReply holds the conversation lock.
+var instagramReplyAfterRead func()
+
 // RecordInstagramAppReply stores a reply sent from the Instagram phone app as a sent team reply. It never enters the send queue.
 // sentAt is when Instagram says the reply was sent: a reply stored after a retry keeps its place in the thread. Zero means now.
 func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) (models.Message, error) {
@@ -64,9 +67,12 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 		LastMessageAt sql.NullTime `db:"last_message_at"`
 		LastInbound   sql.NullTime `db:"last_inbound_at"`
 	}
-	if err := tx.Get(&latest, `SELECT c.last_message_at, c.last_inbound_at FROM conversations c WHERE c.id = $1`, msg.ConversationID); err != nil {
+	if err := tx.Stmtx(m.q.LockConversationForAppReply).Get(&latest, msg.ConversationID); err != nil {
 		m.lo.Error("error reading the conversation before an instagram app reply", "conversation_id", msg.ConversationID, "error", err)
 		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	if instagramReplyAfterRead != nil {
+		instagramReplyAfterRead()
 	}
 	inlineUUIDs, err := m.InsertMessageTx(tx, &msg)
 	if err != nil {
@@ -84,26 +90,27 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 		// last_inbound_at is the guest's event time, the same clock as sentAt.
 		answersLatest = !latest.LastInbound.Valid || !sentAt.Before(latest.LastInbound.Time)
 	}
+	// Decided and saved under the row lock, so no guest message can be overwritten as the last one.
+	lastMessage := m.instagramLastMessageText(&msg, inlineUUIDs)
+	if !skipLastMessage {
+		if _, err := tx.Stmtx(m.q.UpdateConversationLastMessage).Exec(msg.ConversationID, msg.ConversationUUID, lastMessage, msg.SenderType, msg.CreatedAt, msg.Type, msg.Private, msg.SenderID); err != nil {
+			m.lo.Error("error updating conversation last message", "error", err)
+			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		m.lo.Error("error committing message insert transaction", "error", err)
 		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
-	m.afterInstagramAppReplyInsert(&msg, inlineUUIDs, skipLastMessage)
+	m.afterInstagramAppReplyInsert(&msg, inlineUUIDs, lastMessage)
 	if answersLatest {
 		m.recordAgentReply(msg)
 	}
 	return msg, nil
 }
 
-// afterInstagramAppReplyInsert is AfterMessageInsert for a phone reply, optionally leaving the conversation's last message alone.
-// It repeats AfterMessageInsert's steps because upstream's always overwrites the last message.
-func (m *Manager) afterInstagramAppReplyInsert(message *models.Message, inlineUUIDs []string, skipLastMessage bool) {
-	if !skipLastMessage {
-		m.AfterMessageInsert(message, inlineUUIDs)
-		return
-	}
-	m.addConversationParticipant(message.SenderID, message.ConversationUUID)
-
+// instagramLastMessageText is the list preview of a message, as AfterMessageInsert builds it.
+func (m *Manager) instagramLastMessageText(message *models.Message, inlineUUIDs []string) string {
 	lastMessage := message.TextContent
 	if strings.TrimSpace(lastMessage) == "" {
 		switch {
@@ -113,6 +120,14 @@ func (m *Manager) afterInstagramAppReplyInsert(message *models.Message, inlineUU
 			lastMessage = m.i18n.T("globals.terms.image")
 		}
 	}
+	return lastMessage
+}
+
+// afterInstagramAppReplyInsert is AfterMessageInsert for a phone reply without the last-message update, which RecordInstagramAppReply already did under the row lock.
+// It repeats AfterMessageInsert's other steps because upstream's always overwrites the last message.
+func (m *Manager) afterInstagramAppReplyInsert(message *models.Message, inlineUUIDs []string, lastMessage string) {
+	m.addConversationParticipant(message.SenderID, message.ConversationUUID)
+
 	var convItem *models.ConversationListItem
 	if item, err := m.GetConversationListItem(message.ConversationUUID); err == nil {
 		convItem = &item

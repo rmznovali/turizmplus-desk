@@ -31,10 +31,8 @@ func (m *Manager) BroadcastConvReassignment(oldConv, newConv *cmodels.Conversati
 	}
 }
 
-func (m *Manager) BroadcastNewMessage(message *cmodels.Message, conv *cmodels.ConversationListItem, preview string) {
-	if conv == nil {
-		return
-	}
+// newMessageBroadcastData builds the payload of a new-message broadcast.
+func newMessageBroadcastData(message *cmodels.Message, conv *cmodels.ConversationListItem, preview string) map[string]any {
 	data := map[string]any{
 		"conversation_uuid": message.ConversationUUID,
 		"uuid":              message.UUID,
@@ -53,8 +51,20 @@ func (m *Manager) BroadcastNewMessage(message *cmodels.Message, conv *cmodels.Co
 			if echoID, ok := meta["echo_id"].(string); ok && echoID != "" {
 				data["echo_id"] = echoID
 			}
+			// The frontend must not count a reply sent from the Instagram phone app as unread.
+			if app, ok := meta[InstagramAppReplyMetaKey].(bool); ok && app {
+				data["instagram_app_reply"] = true
+			}
 		}
 	}
+	return data
+}
+
+func (m *Manager) BroadcastNewMessage(message *cmodels.Message, conv *cmodels.ConversationListItem, preview string) {
+	if conv == nil {
+		return
+	}
+	data := newMessageBroadcastData(message, conv, preview)
 
 	userIDs := m.AuthorizedConnectedAgentIDs(conv.AssignedUserID, conv.AssignedTeamID)
 	if len(userIDs) == 0 {
