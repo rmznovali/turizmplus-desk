@@ -32,22 +32,33 @@ import (
 // fakeInstagram stands in for the Instagram Graph and OAuth hosts.
 type fakeInstagram struct {
 	*httptest.Server
-	mu          sync.Mutex
-	calls       map[string]int // "METHOD path" -> count
-	meUserID    string
-	meUsername  string
-	failSub     bool
-	subDelay    time.Duration
-	profile     string
-	mediaStatus int
-	mediaBody   []byte
-	sent        []map[string]any
+	mu           sync.Mutex
+	calls        map[string]int // "METHOD path" -> count
+	meUserID     string
+	meUsername   string
+	failSub      bool
+	failExchange bool
+	subDelay     time.Duration
+	profile      string
+	mediaStatus  int
+	mediaBody    []byte
+	sent         []map[string]any
 }
 
 func (f *fakeInstagram) count(key string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.calls[key]
+}
+
+func (f *fakeInstagram) snapshot() map[string]int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]int, len(f.calls))
+	for k, v := range f.calls {
+		out[k] = v
+	}
+	return out
 }
 
 func newFakeInstagram(t *testing.T) *fakeInstagram {
@@ -68,10 +79,12 @@ func newFakeInstagram(t *testing.T) *fakeInstagram {
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.calls[r.Method+" "+r.URL.Path]++
-		delay, failSub := f.subDelay, f.failSub
+		delay, failSub, failExchange := f.subDelay, f.failSub, f.failExchange
 		f.mu.Unlock()
 		p := r.URL.Path
 		switch {
+		case r.Method == http.MethodPost && p == "/oauth/access_token" && failExchange:
+			write(w, 400, `{"error_type":"OAuthException","code":400,"error_message":"Invalid authorization code"}`)
 		case r.Method == http.MethodPost && p == "/oauth/access_token":
 			write(w, 200, `{"access_token":"SHORT1","user_id":"`+f.meUserID+`"}`)
 		case r.Method == http.MethodGet && p == "/access_token":

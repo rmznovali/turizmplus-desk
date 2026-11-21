@@ -27,6 +27,8 @@ const (
 // instagramConnectLocks serializes connects per Instagram account so two admins cannot create two inboxes for it.
 var instagramConnectLocks = &keyedLock{entries: make(map[string]*keyedLockEntry)}
 
+var errInstagramNotConfigured = errors.New("instagram app is not configured")
+
 func instagramRedirect(query string) string { return instagramInboxesPath + "?" + query }
 
 func handleInstagramConnectStatus(r *fastglue.Request) error {
@@ -51,12 +53,15 @@ func handleInstagramAuthorize(r *fastglue.Request) error {
 		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.somethingWentWrong"), nil, envelope.InputError)
 	}
 	if req.FlowType != FlowTypeNewInbox && req.FlowType != FlowTypeReconnect {
-		req.FlowType = FlowTypeNewInbox
+		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("globals.messages.badRequest"), nil, envelope.InputError)
 	}
 	authURL, err := startInstagramConnect(app, req.FlowType, req.InboxID)
 	if err != nil {
 		app.lo.Error("error starting instagram connect", "error", err)
-		return r.SendErrorEnvelope(fasthttp.StatusBadRequest, err.Error(), nil, envelope.InputError)
+		if errors.Is(err, errInstagramNotConfigured) {
+			return r.SendErrorEnvelope(fasthttp.StatusBadRequest, app.i18n.T("admin.inbox.instagram.error.notConfigured"), nil, envelope.InputError)
+		}
+		return r.SendErrorEnvelope(fasthttp.StatusInternalServerError, app.i18n.T("globals.messages.somethingWentWrong"), nil, envelope.GeneralError)
 	}
 	return r.SendEnvelope(authURL)
 }
@@ -68,7 +73,7 @@ func startInstagramConnect(app *App, flowType string, inboxID int) (string, erro
 		return "", err
 	}
 	if s.AppID == "" || s.AppSecret == "" {
-		return "", errors.New(app.i18n.T("admin.inbox.instagram.error.notConfigured"))
+		return "", errInstagramNotConfigured
 	}
 	state, err := stringutil.RandomAlphanumeric(32)
 	if err != nil {
@@ -123,7 +128,12 @@ func connectInstagramAccount(ctx context.Context, app *App, state, code string, 
 	if len(data) == 0 {
 		return "", errors.New("state is invalid or expired")
 	}
-	app.redis.Del(ctx, key)
+	// Del reports how many keys it removed: a second callback with the same state removes none and is rejected.
+	if n, err := app.redis.Del(ctx, key).Result(); err != nil {
+		return "", err
+	} else if n == 0 {
+		return "", errors.New("state is invalid or expired")
+	}
 	if data["provider"] != instagramProviderName {
 		return "", errors.New("state belongs to another provider")
 	}
@@ -188,6 +198,16 @@ func connectInstagramAccount(ctx context.Context, app *App, state, code string, 
 		return instagramRedirect("error=instagram_already_connected"), nil
 	}
 
+	cfg, err := json.Marshal(map[string]any{
+		"instagram_id":     profile.UserID,
+		"username":         profile.Username,
+		"access_token":     long.AccessToken,
+		"token_expires_at": long.ExpiresAt,
+	})
+	if err != nil {
+		return instagramRedirect("error=inbox_creation_failed"), nil
+	}
+
 	acc := instagram.Account{InstagramID: profile.UserID, AccessToken: long.AccessToken}
 	if err := app.instagramClient.Subscribe(ctx, acc); err != nil {
 		app.lo.Error("error subscribing instagram account", "instagram_id", profile.UserID, "error", err)
@@ -199,17 +219,6 @@ func connectInstagramAccount(ctx context.Context, app *App, state, code string, 
 		if err := app.instagramClient.Unsubscribe(uctx, acc); err != nil {
 			app.lo.Error("error unsubscribing instagram account after failed save", "instagram_id", profile.UserID, "error", err)
 		}
-	}
-
-	cfg, err := json.Marshal(map[string]any{
-		"instagram_id":     profile.UserID,
-		"username":         profile.Username,
-		"access_token":     long.AccessToken,
-		"token_expires_at": long.ExpiresAt,
-	})
-	if err != nil {
-		unsubscribe()
-		return instagramRedirect("error=inbox_creation_failed"), nil
 	}
 
 	if target != nil {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 	"sync"
@@ -58,9 +59,11 @@ func TestConnectInstagramNewInbox(t *testing.T) {
 		t.Fatalf("%q %v", got, err)
 	}
 	var name, cfg string
-	db.QueryRow(`SELECT name, config::text FROM inboxes WHERE channel = 'instagram'`).Scan(&name, &cfg)
+	if err := db.QueryRow(`SELECT name, config::text FROM inboxes WHERE channel = 'instagram'`).Scan(&name, &cfg); err != nil {
+		t.Fatal(err)
+	}
 	if name != "@villa_agency" || !strings.Contains(cfg, `"instagram_id": "17841400000000001"`) || len(reloaded) != 1 || fake.count("POST /v26.0/17841400000000001/subscribed_apps") != 1 {
-		t.Fatalf("name=%q cfg=%s reloaded=%v calls=%v", name, cfg, reloaded, fake.calls)
+		t.Fatalf("name=%q cfg=%s reloaded=%v calls=%v", name, cfg, reloaded, fake.snapshot())
 	}
 	// A state works once.
 	if _, err := connectInstagramAccount(t.Context(), app, state, "CODE1", noReload); err == nil {
@@ -144,8 +147,7 @@ func TestStartInstagramConnectNotConfigured(t *testing.T) {
 	if err := app.setting.Update(models.InstagramSettings{AppID: "", AppSecret: "SECRET1", WebhookVerifyToken: "VERIFY1"}); err != nil {
 		t.Fatal(err)
 	}
-	_, err := startInstagramConnect(app, FlowTypeNewInbox, 0)
-	if err == nil || err.Error() != app.i18n.T("admin.inbox.instagram.error.notConfigured") {
+	if _, err := startInstagramConnect(app, FlowTypeNewInbox, 0); !errors.Is(err, errInstagramNotConfigured) {
 		t.Fatalf("err = %v", err)
 	}
 	if err := app.setting.Update(models.InstagramSettings{AppID: "APP1", AppSecret: "SECRET1", WebhookVerifyToken: "VERIFY1"}); err != nil {
@@ -190,6 +192,120 @@ func TestConnectInstagramConcurrentSameAccount(t *testing.T) {
 	}
 }
 
+func TestConnectInstagramStateWorksOnceUnderRace(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	state, _ := startInstagramConnectState(t, app, FlowTypeNewInbox, 0)
+	var (
+		wg   sync.WaitGroup
+		mu   sync.Mutex
+		okay int
+	)
+	start := make(chan struct{})
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			// Only a callback that got past the state check reaches a redirect.
+			if _, err := connectInstagramAccount(t.Context(), app, state, "CODE1", noReload); err == nil {
+				mu.Lock()
+				okay++
+				mu.Unlock()
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if okay != 1 {
+		t.Fatalf("%d callbacks passed with one state", okay)
+	}
+}
+
+func TestConnectInstagramCreateFailureUnsubscribes(t *testing.T) {
+	app, _, _, fake := newInstagramTestApp(t)
+	// A name over 140 characters breaks the inboxes name check, so Create fails after Subscribe.
+	fake.meUsername = strings.Repeat("a", 150)
+	state, _ := startInstagramConnectState(t, app, FlowTypeNewInbox, 0)
+	got, err := connectInstagramAccount(t.Context(), app, state, "CODE1", noReload)
+	if err != nil || got != "/admin/inboxes?error=inbox_creation_failed" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if fake.count("POST /v26.0/17841400000000001/subscribed_apps") != 1 || fake.count("DELETE /v26.0/17841400000000001/subscribed_apps") != 1 {
+		t.Fatalf("calls = %v", fake.snapshot())
+	}
+	if n := countInstagramInboxes(t, app); n != 0 {
+		t.Fatalf("inboxes = %d", n)
+	}
+}
+
+func TestConnectInstagramOAuthDenied(t *testing.T) {
+	app, _, _, fake := newInstagramTestApp(t)
+	state, _ := startInstagramConnectState(t, app, FlowTypeNewInbox, 0)
+	got, err := connectInstagramAccount(t.Context(), app, state, "", noReload)
+	if err != nil || got != "/admin/inboxes?error=oauth_denied" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if fake.count("POST /oauth/access_token") != 0 {
+		t.Fatal("must not exchange an empty code")
+	}
+}
+
+func TestConnectInstagramStateFromAnotherProvider(t *testing.T) {
+	app, _, mr, _ := newInstagramTestApp(t)
+	mr.HSet("inbox_oauth:OTHER", "provider", "google", "flow_type", FlowTypeNewInbox)
+	if _, err := connectInstagramAccount(t.Context(), app, "OTHER", "CODE1", noReload); err == nil {
+		t.Fatal("a state of another provider must be rejected")
+	}
+	if n := countInstagramInboxes(t, app); n != 0 {
+		t.Fatalf("inboxes = %d", n)
+	}
+}
+
+func TestConnectInstagramTokenExchangeFailure(t *testing.T) {
+	app, _, _, fake := newInstagramTestApp(t)
+	fake.failExchange = true
+	state, _ := startInstagramConnectState(t, app, FlowTypeNewInbox, 0)
+	got, err := connectInstagramAccount(t.Context(), app, state, "CODE1", noReload)
+	if err != nil || got != "/admin/inboxes?error=token_exchange_failed" {
+		t.Fatalf("%q %v", got, err)
+	}
+	if fake.count("POST /v26.0/17841400000000001/subscribed_apps") != 0 {
+		t.Fatal("must not subscribe after a failed exchange")
+	}
+}
+
+func TestReconnectInstagramInboxNotFound(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	state, _ := startInstagramConnectState(t, app, FlowTypeReconnect, 987654)
+	got, err := connectInstagramAccount(t.Context(), app, state, "CODE1", noReload)
+	if err != nil || got != "/admin/inboxes?error=inbox_not_found" {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
+func TestReconnectInstagramTargetIsNotInstagram(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	var id int
+	if err := db.Get(&id, `INSERT INTO inboxes (channel, name, "from", config, enabled) VALUES ('livechat', 'chat', '', '{}', true) RETURNING id`); err != nil {
+		t.Fatal(err)
+	}
+	state, _ := startInstagramConnectState(t, app, FlowTypeReconnect, id)
+	got, err := connectInstagramAccount(t.Context(), app, state, "CODE1", noReload)
+	if err != nil || got != "/admin/inboxes?error=instagram_account_mismatch" {
+		t.Fatalf("%q %v", got, err)
+	}
+}
+
+func TestStartInstagramConnectNotConfiguredIsASentinel(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	if err := app.setting.Update(models.InstagramSettings{AppID: "", AppSecret: "SECRET1", WebhookVerifyToken: "VERIFY1"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := startInstagramConnect(app, FlowTypeNewInbox, 0); !errors.Is(err, errInstagramNotConfigured) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 func TestUnsubscribeInstagramAfterDelete(t *testing.T) {
 	app, _, _, fake := newInstagramTestApp(t)
 	id := seedInstagramInbox(t, app, "17841400000000001")
@@ -199,6 +315,6 @@ func TestUnsubscribeInstagramAfterDelete(t *testing.T) {
 	}
 	unsubscribeInstagramAfterDelete(app, rec)
 	if n := fake.count("DELETE /v26.0/17841400000000001/subscribed_apps"); n != 1 {
-		t.Fatalf("delete calls = %d (%v)", n, fake.calls)
+		t.Fatalf("delete calls = %d (%v)", n, fake.snapshot())
 	}
 }
