@@ -120,7 +120,7 @@ func TestInstagramAuthErrorHookFlagsMatchingInbox(t *testing.T) {
 	app, _, _, _ := newInstagramTestApp(t)
 	a := seedInstagramInboxExpiring(t, app, "1001", "OLD1", time.Now().Add(40*24*time.Hour))
 	b := seedInstagramInboxExpiring(t, app, "1002", "OLD2", time.Now().Add(40*24*time.Hour))
-	makeInstagramAuthErrorHook(app)(instagram.Account{InstagramID: "1001"})
+	makeInstagramAuthErrorHook(app)(instagram.Account{InstagramID: "1001", AccessToken: "OLD1"})
 	if _, ok := app.inboxAuthErrors.Load(a); !ok {
 		t.Fatal("matching inbox not flagged")
 	}
@@ -184,7 +184,7 @@ func TestRefreshInstagramTokensKeepsAKeyReconnectedMeanwhile(t *testing.T) {
 func TestInstagramAuthFlagSurvivesUnrelatedReloads(t *testing.T) {
 	app, _, _, _ := newInstagramTestApp(t)
 	id := seedInstagramInboxExpiring(t, app, "1001", "OLD1", time.Now().Add(40*24*time.Hour))
-	makeInstagramAuthErrorHook(app)(instagram.Account{InstagramID: "1001"})
+	makeInstagramAuthErrorHook(app)(instagram.Account{InstagramID: "1001", AccessToken: "OLD1"})
 	if !keepInstagramAuthFlag(app, id) {
 		t.Fatal("a save or toggle must not clear the flag")
 	}
@@ -216,5 +216,50 @@ func TestFlagExpiredInstagramInboxesAtBoot(t *testing.T) {
 	}
 	if _, ok := app.inboxAuthErrors.Load(valid); ok {
 		t.Fatal("valid inbox flagged")
+	}
+}
+
+// A reconnect that lands while the renewal is saving must be applied after it, never overwritten by it.
+func TestRenewalSaveLocksTheInboxRow(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	id := seedInstagramInboxExpiring(t, app, "1001", "OLD1", time.Now().Add(5*24*time.Hour))
+	reconnected := make(chan struct{})
+	saved, err := app.inbox.UpdateConfigWith(id, func(current json.RawMessage) (json.RawMessage, bool, error) {
+		go func() {
+			defer close(reconnected)
+			cfg, _ := json.Marshal(instagramChannel.Config{InstagramID: "1001", Username: "u1001", AccessToken: "RECONNECTED", TokenExpiresAt: time.Now().Add(60 * 24 * time.Hour)})
+			if err := app.inbox.UpdateConfig(id, cfg); err != nil {
+				t.Error(err)
+			}
+		}()
+		time.Sleep(300 * time.Millisecond)
+		next, err := json.Marshal(instagramChannel.Config{InstagramID: "1001", Username: "u1001", AccessToken: "REFRESHED", TokenExpiresAt: time.Now().Add(60 * 24 * time.Hour)})
+		return next, true, err
+	})
+	if err != nil || !saved {
+		t.Fatalf("saved=%v err=%v", saved, err)
+	}
+	<-reconnected
+	if c := storedInstagramConfig(t, app, id); c.AccessToken != "RECONNECTED" {
+		t.Fatalf("the reconnect was overwritten: %+v", c)
+	}
+	// And when the stored key is no longer the one renewed, nothing is saved.
+	saved, err = app.inbox.UpdateConfigWith(id, func(json.RawMessage) (json.RawMessage, bool, error) { return nil, false, nil })
+	if err != nil || saved {
+		t.Fatalf("saved=%v err=%v", saved, err)
+	}
+}
+
+func TestInstagramAuthErrorHookIgnoresAReplacedKey(t *testing.T) {
+	app, _, _, _ := newInstagramTestApp(t)
+	id := seedInstagramInboxExpiring(t, app, "1001", "NEWKEY", time.Now().Add(40*24*time.Hour))
+	// The send that failed used the key before the reconnect.
+	makeInstagramAuthErrorHook(app)(instagram.Account{InstagramID: "1001", AccessToken: "OLD1"})
+	if _, ok := app.inboxAuthErrors.Load(id); ok {
+		t.Fatal("a reconnected inbox was flagged for its old key")
+	}
+	makeInstagramAuthErrorHook(app)(instagram.Account{InstagramID: "1001", AccessToken: "NEWKEY"})
+	if v, ok := app.inboxAuthErrors.Load(id); !ok || v.(instagramAuthFlag).token != "NEWKEY" {
+		t.Fatalf("flag = %v %v", v, ok)
 	}
 }

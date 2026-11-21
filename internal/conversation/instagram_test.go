@@ -452,6 +452,14 @@ func TestRecordInstagramAppReplyKeepsTheEventTime(t *testing.T) {
 	if !created.Equal(sentAt) {
 		t.Fatalf("created_at = %v, want %v", created, sentAt)
 	}
+	// The live update and the conversation list use the event time too.
+	var lastAt time.Time
+	if err := db.Get(&lastAt, `SELECT last_message_at FROM conversations WHERE id = $1`, conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if !lastAt.Equal(sentAt) {
+		t.Fatalf("last_message_at = %v, want %v", lastAt, sentAt)
+	}
 }
 
 // countingFailingInbox fails every send and counts them.
@@ -524,7 +532,8 @@ func TestInstagramCitationsOnlyOnTheFirstPart(t *testing.T) {
 func TestSplitInstagramTextKeepsCharactersWhole(t *testing.T) {
 	family := "\U0001F469\u200d\U0001F469\u200d\U0001F467"
 	accented := "e\u0301"
-	for name, unit := range map[string]string{"family emoji": family, "skin tone": "\U0001F44D\U0001F3FD", "decomposed accent": accented} {
+	scotland := "\U0001F3F4\U000E0067\U000E0062\U000E0073\U000E0063\U000E0074\U000E007F"
+	for name, unit := range map[string]string{"family emoji": family, "skin tone": "\U0001F44D\U0001F3FD", "decomposed accent": accented, "flag": "\U0001F1F9\U0001F1F7", "two flags": "\U0001F1F9\U0001F1F7\U0001F1E9\U0001F1EA", "tag flag": scotland} {
 		for pad := 0; pad < len(unit)+2; pad++ {
 			// The unit straddles the 1000 byte cut for some pad.
 			text := strings.Repeat("a", 1000-pad) + unit + strings.Repeat("b", 50)
@@ -535,6 +544,12 @@ func TestSplitInstagramTextKeepsCharactersWhole(t *testing.T) {
 			for _, p := range parts {
 				if strings.HasPrefix(p, "\u200d") || strings.HasPrefix(p, "\u0301") || strings.HasPrefix(p, "\U0001F3FD") {
 					t.Fatalf("%s/%d: a part starts in the middle of a character: %q", name, pad, p[:8])
+				}
+				if first, _ := utf8.DecodeRuneInString(p); first >= 0xE0020 && first <= 0xE007F {
+					t.Fatalf("%s/%d: a part starts with a tag character", name, pad)
+				}
+				if trailingRegionalIndicators(p)%2 == 1 {
+					t.Fatalf("%s/%d: a part ends in the middle of a flag", name, pad)
 				}
 				if strings.HasSuffix(p, "\u200d") {
 					t.Fatalf("%s/%d: a part ends in the middle of a character", name, pad)

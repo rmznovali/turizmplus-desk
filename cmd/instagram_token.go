@@ -85,37 +85,31 @@ func refreshInstagramToken(ctx context.Context, app *App, rec imodels.Inbox, cfg
 		return
 	}
 
-	// Read the record again: the admin may have reconnected while Meta was answering, and the new key must not be overwritten.
-	fresh, err := app.inbox.GetDBRecord(rec.ID)
+	// Save only while the key we renewed is still the stored one: the admin may have reconnected while Meta was answering.
+	saved, err := app.inbox.UpdateConfigWith(rec.ID, func(current json.RawMessage) (json.RawMessage, bool, error) {
+		var currentCfg instagramChannel.Config
+		if err := json.Unmarshal(current, &currentCfg); err != nil {
+			return nil, false, err
+		}
+		if currentCfg.AccessToken != cfg.AccessToken {
+			return nil, false, nil
+		}
+		// Keep any other stored fields as they are.
+		var stored map[string]any
+		if err := json.Unmarshal(current, &stored); err != nil {
+			return nil, false, err
+		}
+		stored["access_token"] = token.AccessToken
+		stored["token_expires_at"] = token.ExpiresAt
+		updated, err := json.Marshal(stored)
+		return updated, err == nil, err
+	})
 	if err != nil {
-		app.lo.Error("error reloading instagram inbox for key renewal", "inbox_id", rec.ID, "error", err)
-		return
-	}
-	freshCfg, err := decodeInstagramConfig(fresh)
-	if err != nil {
-		app.lo.Error("error parsing instagram config for key renewal", "inbox_id", rec.ID, "error", err)
-		return
-	}
-	if freshCfg.AccessToken != cfg.AccessToken {
-		app.lo.Info("instagram key was replaced while renewing, keeping the new one", "inbox_id", rec.ID)
-		return
-	}
-
-	// Keep any other stored fields as they are.
-	var stored map[string]any
-	if err := json.Unmarshal(fresh.Config, &stored); err != nil {
-		app.lo.Error("error parsing instagram config for key renewal", "inbox_id", rec.ID, "error", err)
-		return
-	}
-	stored["access_token"] = token.AccessToken
-	stored["token_expires_at"] = token.ExpiresAt
-	updated, err := json.Marshal(stored)
-	if err != nil {
-		app.lo.Error("error encoding renewed instagram key", "inbox_id", rec.ID, "error", err)
-		return
-	}
-	if err := app.inbox.UpdateConfig(rec.ID, updated); err != nil {
 		app.lo.Error("error saving renewed instagram key, the old key works until it expires", "inbox_id", rec.ID, "error", err)
+		return
+	}
+	if !saved {
+		app.lo.Info("instagram key was replaced while renewing, keeping the new one", "inbox_id", rec.ID)
 		return
 	}
 	if err := reload(rec.ID); err != nil {
@@ -178,7 +172,10 @@ func makeInstagramAuthErrorHook(app *App) func(acc instagram.Account) {
 			if cfg.InstagramID != acc.InstagramID {
 				return true
 			}
-			flagInstagramInbox(app, rec.ID, cfg.AccessToken, "instagram key rejected by meta, sends will fail until the account is reconnected")
+			// A reconnect may have landed since the failed call: only the rejected key is flagged, never a newer one.
+			if cfg.AccessToken == acc.AccessToken {
+				flagInstagramInbox(app, rec.ID, acc.AccessToken, "instagram key rejected by meta, sends will fail until the account is reconnected")
+			}
 			return false
 		})
 	}

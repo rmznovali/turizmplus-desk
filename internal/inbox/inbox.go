@@ -746,6 +746,36 @@ func (m *Manager) UpdateConfig(id int, config json.RawMessage) error {
 	return nil
 }
 
+// UpdateConfigWith locks the inbox row, hands fn the stored config (decrypted) and saves what fn returns. fn returns false to leave the config alone.
+// A change that lands between the caller's earlier read and this save is therefore never overwritten.
+func (m *Manager) UpdateConfigWith(id int, fn func(current json.RawMessage) (json.RawMessage, bool, error)) (bool, error) {
+	tx, err := m.db.Beginx()
+	if err != nil {
+		return false, fmt.Errorf("beginning inbox config update: %w", err)
+	}
+	defer tx.Rollback()
+	var current json.RawMessage
+	if err := tx.Get(&current, `SELECT config FROM inboxes WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id); err != nil {
+		return false, fmt.Errorf("locking inbox: %w", err)
+	}
+	decrypted, err := m.decryptInboxConfig(current)
+	if err != nil {
+		return false, fmt.Errorf("decrypting inbox config: %w", err)
+	}
+	next, ok, err := fn(decrypted)
+	if err != nil || !ok {
+		return false, err
+	}
+	encrypted, err := m.encryptInboxConfig(next)
+	if err != nil {
+		return false, fmt.Errorf("encrypting inbox config: %w", err)
+	}
+	if _, err := tx.Exec(`UPDATE inboxes SET config = $2, updated_at = NOW() WHERE id = $1`, id, encrypted); err != nil {
+		return false, fmt.Errorf("updating inbox config: %w", err)
+	}
+	return true, tx.Commit()
+}
+
 // CloseLiveChatClients disconnects widget websocket clients and returns the number of inboxes closed.
 func (m *Manager) CloseLiveChatClients() int {
 	m.mu.RLock()

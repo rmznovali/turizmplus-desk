@@ -648,3 +648,43 @@ func TestInstagramEchoOnLastAttemptIsRecorded(t *testing.T) {
 		t.Fatalf("last attempt: err=%v rows=%d, want the phone reply recorded", err, n)
 	}
 }
+
+// A phone reply that landed first in the empty conversation must not stop the first guest message from running the new-conversation rules.
+func TestInstagramGuestRetryAfterEchoStillRunsAutomationRules(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	inboxID := seedIngestInstagramInbox(t, db, igAccount, true)
+	if err := ingestInstagramEvent(t.Context(), app, igMessage("mid.g1", "IGSID15", "Merhaba")); err != nil {
+		t.Fatal(err)
+	}
+	db.MustExec(`DELETE FROM conversation_messages WHERE source_id = 'mid.g1'`)
+	if err := ingestInstagramEvent(t.Context(), app, igEcho("mid.phone15", "IGSID15", "Hos geldiniz")); err != nil {
+		t.Fatal(err)
+	}
+	var aiUserID int
+	if err := db.Get(&aiUserID, `INSERT INTO users (type, first_name, last_name, email, enabled) VALUES ('ai_assistant', 'Bot', '', 'bot15@example.test', true) RETURNING id`); err != nil {
+		t.Fatal(err)
+	}
+	rules := fmt.Sprintf(`[{"group_operator":"OR","groups":[{"logical_op":"OR","rules":[{"field":"inbox","field_type":"conversation","operator":"equals","value":"%d"}]}],"actions":[{"type":"assign_user","value":["%d"]}]}]`, inboxID, aiUserID)
+	if _, err := db.Exec(`INSERT INTO automation_rules (name, type, events, rules) VALUES ('ig ai echo', 'new_conversation', '{}', $1)`, rules); err != nil {
+		t.Fatal(err)
+	}
+	app.automation.ReloadRules()
+	if err := ingestInstagramEvent(t.Context(), app, igMessage("mid.g1", "IGSID15", "Merhaba")); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		var assigned sql.NullInt64
+		if err := db.Get(&assigned, `SELECT assigned_user_id FROM conversations WHERE inbox_id = $1`, inboxID); err != nil {
+			t.Fatal(err)
+		}
+		if assigned.Valid && int(assigned.Int64) == aiUserID {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the first guest message did not run the new-conversation rules: %v", assigned)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}

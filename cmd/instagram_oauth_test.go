@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,8 @@ import (
 
 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
 	"github.com/abhinavxd/libredesk/internal/setting/models"
+	"github.com/valyala/fasthttp"
+	"github.com/zerodha/fastglue"
 )
 
 func startInstagramConnectState(t *testing.T, app *App, flowType string, inboxID int) (string, error) {
@@ -296,13 +299,43 @@ func TestReconnectInstagramTargetIsNotInstagram(t *testing.T) {
 	}
 }
 
-func TestStartInstagramConnectNotConfiguredIsASentinel(t *testing.T) {
+func TestInstagramAuthorizeRejectsUnknownFlowType(t *testing.T) {
 	app, _, _, _ := newInstagramTestApp(t)
-	if err := app.setting.Update(models.InstagramSettings{AppID: "", AppSecret: "SECRET1", WebhookVerifyToken: "VERIFY1"}); err != nil {
+	for flow, want := range map[string]int{"sideways": 400, "": 400, FlowTypeNewInbox: 200} {
+		ctx := &fasthttp.RequestCtx{}
+		ctx.Init(&fasthttp.Request{}, nil, nil)
+		ctx.Request.SetBodyString(`{"flow_type":"` + flow + `"}`)
+		r := &fastglue.Request{RequestCtx: ctx, Context: app}
+		if err := handleInstagramAuthorize(r); err != nil {
+			t.Fatal(err)
+		}
+		if got := ctx.Response.StatusCode(); got != want {
+			t.Fatalf("flow_type %q: status %d, want %d", flow, got, want)
+		}
+	}
+}
+
+// Deleting an Instagram inbox stops Meta from sending its messages to Desk.
+func TestDeleteInstagramInboxUnsubscribesTheAccount(t *testing.T) {
+	app, db, _, fake := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	app.ctx = t.Context()
+	id := seedInstagramInbox(t, app, "17841400000000001")
+	ctx := &fasthttp.RequestCtx{}
+	ctx.Init(&fasthttp.Request{}, nil, nil)
+	ctx.SetUserValue("id", strconv.Itoa(id))
+	if err := handleDeleteInbox(&fastglue.Request{RequestCtx: ctx, Context: app}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := startInstagramConnect(app, FlowTypeNewInbox, 0); !errors.Is(err, errInstagramNotConfigured) {
-		t.Fatalf("err = %v", err)
+	if got := ctx.Response.StatusCode(); got != 200 {
+		t.Fatalf("status %d: %s", got, ctx.Response.Body())
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for fake.count("DELETE /v26.0/17841400000000001/subscribed_apps") != 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("no unsubscribe after delete: %v", fake.snapshot())
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
 

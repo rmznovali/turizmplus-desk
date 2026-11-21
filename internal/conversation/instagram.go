@@ -64,6 +64,7 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 		return models.Message{}, err
 	}
 	if !sentAt.IsZero() {
+		msg.CreatedAt = sentAt
 		if _, err := tx.Exec(`UPDATE conversation_messages SET created_at = $1 WHERE id = $2`, sentAt, msg.ID); err != nil {
 			m.lo.Error("error setting the time of an instagram app reply", "message_id", msg.ID, "error", err)
 			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
@@ -78,10 +79,10 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 	return msg, nil
 }
 
-// ConversationHasMessages reports whether a conversation holds any incoming or outgoing message.
-func (m *Manager) ConversationHasMessages(conversationID int) (bool, error) {
+// ConversationHasMessages reports whether a conversation holds any incoming or outgoing message, or with incomingOnly any guest message.
+func (m *Manager) ConversationHasMessages(conversationID int, incomingOnly bool) (bool, error) {
 	var has bool
-	if err := m.db.Get(&has, `SELECT EXISTS (SELECT 1 FROM conversation_messages WHERE conversation_id = $1 AND type IN ('incoming', 'outgoing'))`, conversationID); err != nil {
+	if err := m.db.Get(&has, `SELECT EXISTS (SELECT 1 FROM conversation_messages WHERE conversation_id = $1 AND (type = 'incoming' OR (NOT $2 AND type = 'outgoing')))`, conversationID, incomingOnly); err != nil {
 		return false, err
 	}
 	return has, nil
@@ -218,7 +219,8 @@ func graphemeCut(text string, max int) int {
 	for safe > 0 {
 		next, _ := utf8.DecodeRuneInString(text[safe:])
 		prev, size := utf8.DecodeLastRuneInString(text[:safe])
-		if !continuesCharacter(next) && prev != zeroWidthJoiner {
+		insideFlag := isRegionalIndicator(next) && isRegionalIndicator(prev) && trailingRegionalIndicators(text[:safe])%2 == 1
+		if !continuesCharacter(next) && prev != zeroWidthJoiner && !insideFlag {
 			return safe
 		}
 		safe -= size
@@ -229,8 +231,24 @@ func graphemeCut(text string, max int) int {
 
 const zeroWidthJoiner = '\u200d'
 
+// continuesCharacter reports runes that attach to the one before: marks, joiners, skin tones and emoji tag characters.
 func continuesCharacter(r rune) bool {
-	return r == zeroWidthJoiner || unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc) || (r >= 0x1F3FB && r <= 0x1F3FF)
+	return r == zeroWidthJoiner || unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc) || (r >= 0x1F3FB && r <= 0x1F3FF) || (r >= 0xE0020 && r <= 0xE007F)
+}
+
+// A flag is two regional indicators, so a cut between them splits it.
+func isRegionalIndicator(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
+
+func trailingRegionalIndicators(s string) int {
+	n := 0
+	for {
+		r, size := utf8.DecodeLastRuneInString(s)
+		if !isRegionalIndicator(r) {
+			return n
+		}
+		n++
+		s = s[:len(s)-size]
+	}
 }
 
 // sendInstagramCSAT sends the rating link inside the 24-hour window. Outside it the survey is skipped.

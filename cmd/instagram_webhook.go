@@ -132,7 +132,7 @@ func ingestInstagramMessage(ctx context.Context, app *App, ev instagram.ParsedEv
 
 	content := instagramMessageContent(app, ev, results)
 
-	conversationID, conversationUUID, isNewConversation, err := findOrCreateInstagramConversation(app, inbRec, contactID, content)
+	conversationID, conversationUUID, isNewConversation, err := findOrCreateInstagramConversation(app, inbRec, contactID, content, true)
 	if err != nil {
 		return err
 	}
@@ -239,7 +239,7 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 
 	content := instagramMessageContent(app, ev, results)
 
-	conversationID, conversationUUID, isNewConversation, err := findOrCreateInstagramConversation(app, inbRec, contactID, content)
+	conversationID, conversationUUID, isNewConversation, err := findOrCreateInstagramConversation(app, inbRec, contactID, content, false)
 	if err != nil {
 		return err
 	}
@@ -265,8 +265,8 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 }
 
 // findOrCreateInstagramConversation returns the conversation a message belongs in: the open one, a recently resolved one the insert reopens, or a new one.
-// isNew is also true for an open conversation with no messages, left by an earlier attempt whose message insert failed, so the retry still counts as the first message.
-func findOrCreateInstagramConversation(app *App, inbRec imodels.Inbox, contactID int, content string) (int, string, bool, error) {
+// isNew is also true for an open conversation left by an earlier attempt whose message insert failed: for a guest message one with no guest message yet (a phone reply may be in it), for an echo one with no message at all. So the first guest message still runs the new-conversation rules.
+func findOrCreateInstagramConversation(app *App, inbRec imodels.Inbox, contactID int, content string, forGuest bool) (int, string, bool, error) {
 	inboxID := inbRec.ID
 	id, uuid, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID)
 	if errors.Is(err, sql.ErrNoRows) && inbRec.ReopenWindowHours > 0 {
@@ -294,7 +294,7 @@ func findOrCreateInstagramConversation(app *App, inbRec imodels.Inbox, contactID
 	if err != nil {
 		return 0, "", false, fmt.Errorf("looking up conversation: %w", err)
 	}
-	hasMessages, err := app.conversation.ConversationHasMessages(id)
+	hasMessages, err := app.conversation.ConversationHasMessages(id, forGuest)
 	if err != nil {
 		return 0, "", false, fmt.Errorf("checking conversation messages: %w", err)
 	}
