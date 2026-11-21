@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	htmltemplate "html/template"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,9 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/abhinavxd/libredesk/internal/automation"
+	"github.com/abhinavxd/libredesk/internal/conversation"
 	"github.com/abhinavxd/libredesk/internal/instagram"
+	"github.com/abhinavxd/libredesk/internal/media"
+	fs "github.com/abhinavxd/libredesk/internal/media/stores/localfs"
+	nmodels "github.com/abhinavxd/libredesk/internal/notification/models"
 	"github.com/abhinavxd/libredesk/internal/setting"
 	"github.com/abhinavxd/libredesk/internal/setting/models"
+	"github.com/abhinavxd/libredesk/internal/sla"
+	slaModels "github.com/abhinavxd/libredesk/internal/sla/models"
+	"github.com/abhinavxd/libredesk/internal/template"
+	"github.com/abhinavxd/libredesk/internal/user"
+	wmodels "github.com/abhinavxd/libredesk/internal/webhook/models"
+	"github.com/abhinavxd/libredesk/internal/ws"
 	"github.com/alicebob/miniredis/v2"
 	"github.com/jmoiron/sqlx"
 )
@@ -84,6 +97,7 @@ func newFakeInstagram(t *testing.T) *fakeInstagram {
 			f.mu.Unlock()
 			write(w, 200, `{"recipient_id":"1","message_id":"mid.1"}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/media/"):
+			w.Header().Set("Content-Type", "image/jpeg")
 			w.WriteHeader(f.mediaStatus)
 			_, _ = w.Write(f.mediaBody)
 		case r.Method == http.MethodGet && strings.HasPrefix(p, "/"+instagram.DefaultAPIVersion+"/"):
@@ -112,4 +126,99 @@ func newInstagramTestApp(t *testing.T) (*App, *sqlx.DB, *miniredis.Miniredis, *f
 	app.instagramClient.SetBaseURL(fake.URL)
 	app.consts.Store(&constants{AppBaseURL: "https://desk.example.com", MaxFileUploadSizeMB: 20})
 	return app, db, mr, fake
+}
+
+// stubSLA, noopWebhook and noopDispatcher stand in for the stores ingestion calls but these tests do not exercise.
+type stubSLA struct{}
+
+func (stubSLA) ApplySLA(time.Time, int, int, int) (slaModels.SLAPolicy, error) {
+	return slaModels.SLAPolicy{}, nil
+}
+func (stubSLA) CreateNextResponseSLAEvent(int, int, int, int) (time.Time, error) {
+	return time.Time{}, nil
+}
+func (stubSLA) SetLatestSLAEventMetAt(int, string) (time.Time, error) {
+	return time.Time{}, sla.ErrLatestSLAEventNotFound
+}
+func (stubSLA) EvaluateConversationSLA(int) error { return nil }
+
+type noopWebhook struct{}
+
+func (noopWebhook) TriggerEvent(wmodels.WebhookEvent, any)        {}
+func (noopWebhook) TriggerWebhook(int, wmodels.WebhookEvent, any) {}
+
+type noopDispatcher struct{}
+
+func (noopDispatcher) Send(nmodels.Notification) ([]nmodels.DeliveryResult, error) { return nil, nil }
+
+// withInstagramIngest wires what ingestion needs on top of newInstagramTestApp: users, media, the automation engine and the conversation manager.
+func withInstagramIngest(t *testing.T, app *App, db *sqlx.DB) {
+	t.Helper()
+	var err error
+	app.user, err = user.New(app.i18n, user.Opts{DB: db, Lo: app.lo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := user.CreateSystemUser(t.Context(), "", db); err != nil {
+		t.Fatal(err)
+	}
+	system, err := app.user.GetSystemUser()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := fs.New(fs.Opts{
+		UploadPath: t.TempDir(),
+		UploadURI:  "/uploads",
+		RootURL:    func() string { return "http://localhost:9010" },
+		SigningKey: "test",
+		Expiry:     time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mediaMgr, err := media.New(media.Opts{Store: store, Lo: app.lo, DB: db, I18n: app.i18n, RootURL: func() string { return "http://localhost:9010" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := automation.New(automation.Opts{DB: db, Lo: app.lo, I18n: app.i18n})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.automation = engine
+	tpls, err := template.New(app.lo, db, htmltemplate.New("web"), htmltemplate.New("email"), nil, app.i18n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.conversation, err = conversation.New(ws.NewHub(app.lo, nil), app.i18n, stubSLA{}, nil, nil, app.inbox, app.user, nil, mediaMgr, app.setting, nil,
+		engine, tpls, noopWebhook{}, noopDispatcher{}, conversation.Opts{DB: db, Lo: app.lo})
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine.SetConversationStore(app.conversation)
+	engine.SetSystemUserID(system.ID)
+	ctx, cancel := context.WithCancel(context.Background())
+	go engine.Run(ctx, 1)
+	t.Cleanup(cancel)
+
+	prev := instagramMediaRetryDelay
+	instagramMediaRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() { instagramMediaRetryDelay = prev })
+}
+
+func seedIngestInstagramInbox(t *testing.T, db *sqlx.DB, accountID string, enabled bool) int {
+	t.Helper()
+	var id int
+	if err := db.Get(&id, `INSERT INTO inboxes (channel, name, "from", config, enabled)
+		VALUES ('instagram', $1, '', $2, $3) RETURNING id`,
+		"ig "+accountID, `{"instagram_id":"`+accountID+`","access_token":"LONG1"}`, enabled); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func igMessage(mid, guest, text string, media ...instagram.ParsedMedia) instagram.ParsedEvent {
+	return instagram.ParsedEvent{
+		Kind: instagram.EventMessage, AccountID: "17841400000000001", GuestID: guest,
+		MID: mid, Text: text, Media: media, Timestamp: time.Now(),
+	}
 }

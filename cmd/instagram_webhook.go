@@ -1,0 +1,391 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/abhinavxd/libredesk/internal/attachment"
+	cmodels "github.com/abhinavxd/libredesk/internal/conversation/models"
+	"github.com/abhinavxd/libredesk/internal/envelope"
+	instagramChannel "github.com/abhinavxd/libredesk/internal/inbox/channel/instagram"
+	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
+	"github.com/abhinavxd/libredesk/internal/instagram"
+	umodels "github.com/abhinavxd/libredesk/internal/user/models"
+	"github.com/volatiletech/null/v9"
+)
+
+const (
+	instagramMediaAttemptTimeout = 3 * time.Minute
+	instagramMediaMaxAttempts    = 3
+	instagramProfileTimeout      = 10 * time.Second
+	instagramUnsupportedPreview  = "[unsupported Instagram message]"
+)
+
+var (
+	errNoEnabledInstagramInbox = errors.New("no enabled instagram inbox for event")
+
+	// instagramGuestLocks serializes the events of one guest, so a redelivered mid cannot be stored twice.
+	instagramGuestLocks = &keyedLock{entries: make(map[string]*keyedLockEntry)}
+	// instagramConversationLocks serializes the open-conversation lookup + create per contact and inbox.
+	instagramConversationLocks = &keyedLock{entries: make(map[string]*keyedLockEntry)}
+	instagramMediaRetryDelay   = 2 * time.Second // var so tests can shorten it
+)
+
+type instagramMediaResult struct {
+	Media      instagram.ParsedMedia
+	Attachment *attachment.Attachment // nil when the download failed for good
+}
+
+// processInstagramPayload applies every event in one delivery. Returning an error retries the whole delivery.
+func processInstagramPayload(ctx context.Context, app *App, payload *instagram.WebhookPayload) error {
+	var errs []error
+	for _, ev := range payload.Events() {
+		if err := ingestInstagramEvent(ctx, app, ev); err != nil {
+			app.lo.Error("error ingesting instagram event", "kind", ev.Kind, "mid", ev.MID, "error", err)
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func ingestInstagramEvent(ctx context.Context, app *App, ev instagram.ParsedEvent) error {
+	switch ev.Kind {
+	case instagram.EventMessage:
+		return ingestInstagramMessage(ctx, app, ev)
+	default:
+		app.lo.Debug("ignoring instagram event kind", "kind", ev.Kind, "mid", ev.MID)
+		return nil
+	}
+}
+
+func ingestInstagramMessage(ctx context.Context, app *App, ev instagram.ParsedEvent) error {
+	if ev.MID == "" || ev.GuestID == "" {
+		return errors.New("missing instagram message id or sender")
+	}
+
+	inbRec, cfg, err := resolveInstagramInbox(app, ev.AccountID)
+	if errors.Is(err, errNoEnabledInstagramInbox) {
+		// Retrying cannot fix an unknown or disabled account, so drop instead of poisoning the delivery.
+		app.lo.Warn("dropping instagram message: no enabled inbox for account", "account_id", ev.AccountID, "mid", ev.MID)
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("resolving inbox: %w", err)
+	}
+	inboxID := inbRec.ID
+
+	defer instagramGuestLocks.lock(ev.AccountID + ":" + ev.GuestID)()
+
+	contactID, err := upsertInstagramContact(ctx, app, cfg, ev.GuestID)
+	if err != nil {
+		return fmt.Errorf("resolving contact: %w", err)
+	}
+	contact, err := app.user.GetContactOrVisitor(contactID, "" /** email **/)
+	if err != nil {
+		return fmt.Errorf("checking contact: %w", err)
+	}
+	if !contact.Enabled {
+		return nil
+	}
+
+	// Skip the media download up front when the message is already ingested (retries, Meta redeliveries).
+	if exists, err := app.conversation.AdvanceWhatsAppWindowForMessage(ev.MID, ev.Timestamp); err != nil {
+		return fmt.Errorf("repairing duplicate: %w", err)
+	} else if exists {
+		return nil
+	}
+
+	results, err := fetchInstagramMedia(ctx, app, ev.Media)
+	if err != nil {
+		return fmt.Errorf("downloading instagram media: %w", err)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	defer instagramConversationLocks.lock(strconv.Itoa(contactID) + ":" + strconv.Itoa(inboxID))()
+
+	content := instagramMessageContent(app, ev, results)
+
+	isNewConversation := false
+	conversationID, conversationUUID, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID)
+	if errors.Is(err, sql.ErrNoRows) && inbRec.ReopenWindowHours > 0 {
+		// Reuse a recently-resolved conversation. The message insert hook reopens it.
+		conversationID, conversationUUID, err = app.conversation.GetReopenableConversationForContact(contactID, inboxID, inbRec.ReopenWindowHours)
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		conversationID, conversationUUID, err = app.conversation.CreateConversation(
+			contactID,
+			inboxID,
+			content,    /** last_message **/
+			time.Now(), /** last_message_at **/
+			"",         /** subject **/
+			false,      /** append_ref_num_to_subject **/
+			nil,        /** meta **/
+			nil,        /** custom_attributes **/
+			0,          /** max_conversations **/
+			0,          /** rate_limit_window **/
+		)
+		if err != nil {
+			return fmt.Errorf("creating conversation: %w", err)
+		}
+		isNewConversation = true
+	} else if err != nil {
+		return fmt.Errorf("looking up conversation: %w", err)
+	}
+
+	var attachments attachment.Attachments
+	for _, r := range results {
+		if r.Attachment != nil {
+			attachments = append(attachments, *r.Attachment)
+		}
+	}
+
+	var meta json.RawMessage
+	if ev.Unsupported && content == instagramUnsupportedPreview {
+		meta = json.RawMessage(`{"ig_unsupported":true}`)
+	}
+
+	msg := cmodels.Message{
+		Channel:          instagramChannel.ChannelInstagram,
+		ConversationID:   conversationID,
+		ConversationUUID: conversationUUID,
+		SenderID:         contactID,
+		SenderType:       cmodels.SenderTypeContact,
+		Type:             cmodels.MessageIncoming,
+		Status:           cmodels.MessageStatusReceived,
+		InboxID:          inboxID,
+		Content:          content,
+		ContentType:      cmodels.ContentTypeText,
+		SourceID:         null.StringFrom(ev.MID),
+		Attachments:      attachments,
+		Meta:             meta,
+	}
+	if _, err := app.conversation.ProcessIncomingWhatsAppMessage(msg, isNewConversation, ev.Timestamp); err != nil {
+		return fmt.Errorf("processing instagram message: %w", err)
+	}
+	return nil
+}
+
+// resolveInstagramInbox finds the enabled inbox of a professional account. A GetAll failure is retryable, unlike an unknown account.
+func resolveInstagramInbox(app *App, accountID string) (imodels.Inbox, instagramChannel.Config, error) {
+	var (
+		found    bool
+		foundRec imodels.Inbox
+		foundCfg instagramChannel.Config
+	)
+	if err := forEachEnabledInstagramInbox(app, func(rec imodels.Inbox, cfg instagramChannel.Config) bool {
+		if cfg.InstagramID != accountID {
+			return true
+		}
+		foundRec, foundCfg, found = rec, cfg, true
+		return false
+	}); err != nil {
+		return imodels.Inbox{}, instagramChannel.Config{}, err
+	}
+	if !found {
+		return imodels.Inbox{}, instagramChannel.Config{}, errNoEnabledInstagramInbox
+	}
+	return foundRec, foundCfg, nil
+}
+
+// forEachEnabledInstagramInbox invokes fn with each enabled Instagram inbox's record and decoded config. Returning false stops iteration.
+func forEachEnabledInstagramInbox(app *App, fn func(rec imodels.Inbox, cfg instagramChannel.Config) bool) error {
+	inboxes, err := app.inbox.GetAll()
+	if err != nil {
+		// GetAll fails wholesale when any single row cannot be decoded, so an empty result here is not "no inboxes".
+		return fmt.Errorf("listing inboxes: %w", err)
+	}
+	for _, rec := range inboxes {
+		if rec.Channel != instagramChannel.ChannelInstagram || !rec.Enabled {
+			continue
+		}
+		var cfg instagramChannel.Config
+		if err := json.Unmarshal(rec.Config, &cfg); err != nil {
+			app.lo.Warn("skipping instagram inbox with unparseable config", "inbox_id", rec.ID, "error", err)
+			continue
+		}
+		if !fn(rec, cfg) {
+			return nil
+		}
+	}
+	return nil
+}
+
+// instagramConfigForInbox prefers the running inbox's in-memory config. The DB fallback covers disabled or unregistered inboxes.
+func instagramConfigForInbox(app *App, inboxID int) (instagramChannel.Config, error) {
+	if inb, err := app.inbox.Get(inboxID); err == nil {
+		if ig, ok := inb.(interface {
+			Config() instagramChannel.Config
+		}); ok {
+			return ig.Config(), nil
+		}
+	}
+	rec, err := app.inbox.GetDBRecord(inboxID)
+	if err != nil {
+		return instagramChannel.Config{}, err
+	}
+	if rec.Channel != instagramChannel.ChannelInstagram {
+		return instagramChannel.Config{}, fmt.Errorf("inbox %d is not an instagram inbox", rec.ID)
+	}
+	var cfg instagramChannel.Config
+	if err := json.Unmarshal(rec.Config, &cfg); err != nil {
+		return instagramChannel.Config{}, fmt.Errorf("decoding instagram inbox config: %w", err)
+	}
+	return cfg, nil
+}
+
+// upsertInstagramContact returns the contact of a guest, creating it with the Instagram profile name on first sight.
+func upsertInstagramContact(ctx context.Context, app *App, cfg instagramChannel.Config, igsid string) (int, error) {
+	id, err := app.user.GetContactIDByChannelIdentity(instagramChannel.ChannelInstagram, igsid)
+	if err == nil {
+		return id, nil
+	}
+	var envErr envelope.Error
+	if !errors.As(err, &envErr) || envErr.ErrorType != envelope.NotFoundError {
+		return 0, err
+	}
+
+	pctx, cancel := context.WithTimeout(ctx, instagramProfileTimeout)
+	defer cancel()
+	profile, err := app.instagramClient.GetUserProfile(pctx, cfg.Account(), igsid)
+	if err != nil {
+		app.lo.Warn("error fetching instagram profile, creating contact without a name", "igsid", igsid, "error", err)
+		profile = instagram.UserProfile{}
+	}
+	name := profile.Name
+	first, last := splitName(name)
+	if name == "" && profile.Username != "" {
+		first, last = "@"+profile.Username, ""
+	}
+	contact := umodels.User{
+		Type:      umodels.UserTypeContact,
+		FirstName: first,
+		LastName:  last,
+	}
+	return app.user.UpsertContactByChannelIdentity(instagramChannel.ChannelInstagram, igsid, &contact)
+}
+
+// fetchInstagramMedia downloads a copy of every media item. A permanent failure leaves Attachment nil so a placeholder is stored. Any other failure propagates for a queue retry.
+func fetchInstagramMedia(ctx context.Context, app *App, media []instagram.ParsedMedia) ([]instagramMediaResult, error) {
+	results := make([]instagramMediaResult, 0, len(media))
+	maxBytes := int64(app.consts.Load().(*constants).MaxFileUploadSizeMB) * 1024 * 1024
+	for _, m := range media {
+		var (
+			body        []byte
+			contentType string
+			err         error
+		)
+		for attempt := 1; ; attempt++ {
+			dlCtx, cancel := context.WithTimeout(ctx, instagramMediaAttemptTimeout)
+			body, contentType, err = app.instagramClient.DownloadMedia(dlCtx, m.URL, maxBytes)
+			cancel()
+			if err == nil {
+				break
+			}
+			if errors.Is(err, instagram.ErrMediaTooLarge) {
+				app.lo.Warn("instagram media exceeds the configured upload limit, inserting placeholder", "kind", m.Kind, "max_bytes", maxBytes)
+				break
+			}
+			if isPermanentInstagramMediaError(err) {
+				app.lo.Warn("instagram media permanently unavailable, inserting placeholder", "kind", m.Kind, "error", err)
+				break
+			}
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if attempt >= instagramMediaMaxAttempts {
+				app.lo.Warn("error downloading instagram media, will retry job", "kind", m.Kind, "attempts", attempt, "error", err)
+				return nil, err
+			}
+			app.lo.Warn("error downloading instagram media, retrying", "kind", m.Kind, "attempt", attempt, "error", err)
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(instagramMediaRetryDelay):
+			}
+		}
+
+		res := instagramMediaResult{Media: m}
+		if err == nil && len(body) == 0 {
+			app.lo.Warn("instagram media downloaded empty, inserting placeholder", "kind", m.Kind)
+		} else if err == nil {
+			res.Attachment = &attachment.Attachment{
+				Name:        defaultMediaFilename(instagramFileKind(contentType), contentType),
+				ContentType: contentType,
+				Content:     body,
+				Size:        len(body),
+				Disposition: attachment.DispositionAttachment,
+			}
+		}
+		results = append(results, res)
+	}
+	return results, nil
+}
+
+func instagramFileKind(contentType string) string {
+	for _, kind := range []string{"image", "video", "audio"} {
+		if strings.HasPrefix(contentType, kind+"/") {
+			return kind
+		}
+	}
+	return "document"
+}
+
+// isPermanentInstagramMediaError reports whether a retry cannot help: a 4xx answer (except 408 and 429), or a URL the client refuses to fetch.
+// The client flattens network errors into plain text, so anything unrecognised is treated as transient.
+func isPermanentInstagramMediaError(err error) bool {
+	var ae *instagram.APIError
+	if errors.As(err, &ae) {
+		return ae.StatusCode >= 400 && ae.StatusCode < 500 &&
+			ae.StatusCode != http.StatusRequestTimeout && ae.StatusCode != http.StatusTooManyRequests
+	}
+	return strings.Contains(err.Error(), "refusing to download")
+}
+
+// instagramMessageContent builds the stored text: the guest's text, then one line per shared item, then placeholders for media that could not be saved.
+func instagramMessageContent(app *App, ev instagram.ParsedEvent, results []instagramMediaResult) string {
+	var lines []string
+	if ev.Text != "" {
+		lines = append(lines, ev.Text)
+	}
+	for _, r := range results {
+		var key string
+		switch r.Media.Kind {
+		case instagram.MediaStoryMention:
+			key = "conversation.instagram.storyMention"
+		case instagram.MediaStoryReply:
+			key = "conversation.instagram.storyReply"
+		case instagram.MediaStoryShare:
+			key = "conversation.instagram.sharedStory"
+		case instagram.MediaPost:
+			key = "conversation.instagram.sharedPost"
+		case instagram.MediaReel:
+			key = "conversation.instagram.sharedReel"
+		}
+		if key != "" {
+			lines = append(lines, app.i18n.Ts(key, "link", r.Media.URL))
+			if r.Attachment == nil {
+				lines = append(lines, app.i18n.T("conversation.instagram.mediaExpired"))
+			}
+			continue
+		}
+		if r.Attachment == nil {
+			switch r.Media.Kind {
+			case instagram.MediaImage, instagram.MediaVideo, instagram.MediaAudio, instagram.MediaFile:
+				lines = append(lines, "["+r.Media.Kind+"]")
+			}
+		}
+	}
+	if len(lines) == 0 && ev.Unsupported {
+		return instagramUnsupportedPreview
+	}
+	return strings.Join(lines, "\n")
+}
