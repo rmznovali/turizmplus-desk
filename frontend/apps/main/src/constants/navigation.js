@@ -114,6 +114,12 @@ export const adminNavItems = [
         href: '/admin/whatsapp/templates',
         permission: 'inboxes:manage',
         icon: 'WhatsApp'
+      },
+      {
+        titleKey: 'admin.instagram.title',
+        href: '/admin/instagram',
+        permission: 'general_settings:manage',
+        icon: 'Instagram'
       }
     ]
   },

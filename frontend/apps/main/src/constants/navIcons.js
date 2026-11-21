@@ -31,6 +31,7 @@ import {
   Zap
 } from 'lucide-vue-next'
 import WhatsAppIcon from '@main/components/icons/WhatsAppIcon.vue'
+import InstagramIcon from '@main/components/icons/InstagramIcon.vue'
 
 // Icon names referenced by string in navigation.js.
 export const navIconMap = {
@@ -64,5 +65,6 @@ export const navIconMap = {
   Workflow,
   Wrench,
   Zap,
-  WhatsApp: WhatsAppIcon
+  WhatsApp: WhatsAppIcon,
+  Instagram: InstagramIcon
 }

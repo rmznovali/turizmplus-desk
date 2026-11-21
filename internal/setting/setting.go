@@ -55,6 +55,8 @@ func New(opts Opts) (*Manager, error) {
 	encryptedFields := map[string]bool{
 		"notification.email.password":         true,
 		"notification.push.vapid_private_key": true,
+		"instagram.app_secret":                true,
+		"instagram.webhook_verify_token":      true,
 	}
 
 	return &Manager{

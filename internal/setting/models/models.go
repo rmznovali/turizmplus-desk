@@ -31,6 +31,13 @@ type EmailNotification struct {
 	Enabled       bool   `json:"notification.email.enabled" db:"notification.email.enabled"`
 }
 
+// InstagramSettings holds the install-wide Meta app details for the Instagram channel.
+type InstagramSettings struct {
+	AppID              string `json:"instagram.app_id"`
+	AppSecret          string `json:"instagram.app_secret"`
+	WebhookVerifyToken string `json:"instagram.webhook_verify_token"`
+}
+
 type Settings struct {
 	EmailNotification
 	General

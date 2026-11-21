@@ -151,6 +151,13 @@ const updateSettings = (key, data) =>
     }
   })
 const getSettings = (key) => http.get(`/api/v1/settings/${key}`)
+const getInstagramSettings = () => http.get('/api/v1/settings/instagram')
+const updateInstagramSettings = (data) =>
+  http.put('/api/v1/settings/instagram', data, {
+    headers: {
+      'Content-Type': 'application/json'
+    }
+  })
 const login = (data) => http.post(`/api/v1/auth/login`, data, {
   headers: {
     'Content-Type': 'application/json'
@@ -770,6 +777,8 @@ export default {
   createTeam,
   updateTeam,
   getSettings,
+  getInstagramSettings,
+  updateInstagramSettings,
   updateSettings,
   createOIDC,
   getAllOIDC,

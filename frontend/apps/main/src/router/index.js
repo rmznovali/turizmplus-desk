@@ -197,6 +197,12 @@ const routes = [
             meta: { titleKey: 'globals.terms.general' }
           },
           {
+            path: 'instagram',
+            name: 'instagram-settings',
+            component: () => import('@main/views/admin/instagram/InstagramSettings.vue'),
+            meta: { titleKey: 'admin.instagram.title' }
+          },
+          {
             path: 'ai',
             redirect: { name: 'ai-providers' }
           },
