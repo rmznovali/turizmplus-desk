@@ -22,6 +22,7 @@ import (
 	"github.com/abhinavxd/libredesk/internal/user"
 	"github.com/abhinavxd/libredesk/internal/ws"
 	"github.com/jmoiron/sqlx"
+	"github.com/lib/pq"
 	"github.com/volatiletech/null/v9"
 	"github.com/zerodha/logf"
 )
@@ -98,7 +99,7 @@ func insertOutgoing(t *testing.T, db *sqlx.DB, conv models.Conversation, status 
 
 func TestRecordInstagramAppReplyCountsAsTeamReply(t *testing.T) {
 	m, db, conv := newInstagramConversationTest(t)
-	got, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Yes, it is free", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.1"), Channel: "instagram"})
+	got, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Yes, it is free", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.1"), Channel: "instagram"}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +185,9 @@ func TestQueueInstagramReply(t *testing.T) {
 	var meta struct {
 		Instagram instagramChannel.SendMeta `json:"instagram"`
 	}
-	json.Unmarshal(msg.Meta, &meta)
+	if err := json.Unmarshal(msg.Meta, &meta); err != nil {
+		t.Fatal(err)
+	}
 	if meta.Instagram.RecipientID != "IGSID1" || msg.Status != models.MessageStatusPending || msg.Content != "Merhaba" {
 		t.Fatalf("%+v %s %q", meta, msg.Status, msg.Content)
 	}
@@ -340,7 +343,9 @@ func TestSendInstagramCSAT(t *testing.T) {
 	m, db, conv := newInstagramReplyTest(t)
 	count := func() int {
 		var n int
-		db.Get(&n, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, conv.ID)
+		if err := db.Get(&n, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, conv.ID); err != nil {
+			t.Fatal(err)
+		}
 		return n
 	}
 	if err := m.sendInstagramCSAT(1, conv, "csat-uuid", "https://desk.example.com/csat/csat-uuid"); err != nil {
@@ -356,7 +361,7 @@ func TestSendInstagramCSAT(t *testing.T) {
 	if count() != 1 || !strings.Contains(row.Text, "https://desk.example.com/csat/csat-uuid") || row.CSAT != "true" {
 		t.Fatalf("%+v", row)
 	}
-	db.MustExec(`DELETE FROM conversation_messages`)
+	db.MustExec(`DELETE FROM conversation_messages WHERE conversation_id = $1`, conv.ID)
 	db.MustExec(`UPDATE conversations SET last_inbound_at = NOW() - INTERVAL '25 hours'`)
 	if err := m.sendInstagramCSAT(1, conv, "csat-uuid", "https://x/y"); err != nil || count() != 0 {
 		t.Fatalf("closed window: err %v, %d messages", err, count())
@@ -420,8 +425,116 @@ func TestQueueInstagramReplyIsAllOrNothing(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 	var n int
-	db.Get(&n, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, conv.ID)
+	if err := db.Get(&n, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, conv.ID); err != nil {
+		t.Fatal(err)
+	}
 	if n != 0 {
 		t.Fatalf("%d rows queued", n)
+	}
+}
+
+func TestRecordInstagramAppReplyKeepsTheEventTime(t *testing.T) {
+	m, db, conv := newInstagramConversationTest(t)
+	sentAt := time.Now().Add(-30 * time.Minute).Truncate(time.Second)
+	got, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Late", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.late"), Channel: "instagram"}, sentAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var created time.Time
+	if err := db.Get(&created, `SELECT created_at FROM conversation_messages WHERE uuid = $1`, got.UUID); err != nil {
+		t.Fatal(err)
+	}
+	if !created.Equal(sentAt) {
+		t.Fatalf("created_at = %v, want %v", created, sentAt)
+	}
+}
+
+// countingFailingInbox fails every send and counts them.
+type countingFailingInbox struct {
+	inbox.Inbox
+	sends *int
+}
+
+func (countingFailingInbox) Channel() string { return "instagram" }
+func (c countingFailingInbox) Send(models.OutboundMessage) error {
+	*c.sends++
+	return errors.New("meta down")
+}
+
+type countingInboxStore struct {
+	*inbox.Manager
+	sends *int
+}
+
+func (s countingInboxStore) Get(int) (inbox.Inbox, error) {
+	return countingFailingInbox{sends: s.sends}, nil
+}
+
+func longInstagramText() string {
+	return strings.TrimSpace(strings.Repeat("Çok güzel bir villa, havuzu şık ve ığdır gibi. ", 47))
+}
+
+func TestInstagramLaterPartsFailWhenAnEarlierPartFails(t *testing.T) {
+	m, db, conv := newInstagramReplyTest(t)
+	sends := 0
+	m.inboxStore = countingInboxStore{m.inboxStore.(*inbox.Manager), &sends}
+	m.mediaStore = noAttachmentMedia{m.mediaStore}
+	if _, err := queueIG(m, conv, nil, "<p>"+longInstagramText()+"</p>"); err != nil {
+		t.Fatal(err)
+	}
+	// The sender picks the oldest pending message of a conversation, one at a time.
+	for range 5 {
+		var pending []models.Message
+		if err := m.q.GetOutgoingPendingMessages.Select(&pending, pq.Array([]int{})); err != nil {
+			t.Fatal(err)
+		}
+		if len(pending) == 0 {
+			break
+		}
+		m.sendOutgoingMessage(pending[0])
+	}
+	var statuses []string
+	if err := db.Select(&statuses, `SELECT status FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing' ORDER BY id`, conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(statuses, ",") != "failed,failed,failed" || sends != 1 {
+		t.Fatalf("statuses = %v, sends = %d", statuses, sends)
+	}
+}
+
+func TestInstagramCitationsOnlyOnTheFirstPart(t *testing.T) {
+	m, db, conv := newInstagramReplyTest(t)
+	if _, err := m.QueueReply(nil, conv.InboxID, 1, conv.ContactID, conv.UUID, "<p>"+longInstagramText()+"</p>", nil, nil, nil, "", map[string]any{"ai_article_ids": []int{7}}); err != nil {
+		t.Fatal(err)
+	}
+	var withCitations []bool
+	if err := db.Select(&withCitations, `SELECT meta ? 'ai_article_ids' FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing' ORDER BY id`, conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(withCitations) != 3 || !withCitations[0] || withCitations[1] || withCitations[2] {
+		t.Fatalf("ai_article_ids on parts = %v", withCitations)
+	}
+}
+
+func TestSplitInstagramTextKeepsCharactersWhole(t *testing.T) {
+	family := "\U0001F469\u200d\U0001F469\u200d\U0001F467"
+	accented := "e\u0301"
+	for name, unit := range map[string]string{"family emoji": family, "skin tone": "\U0001F44D\U0001F3FD", "decomposed accent": accented} {
+		for pad := 0; pad < len(unit)+2; pad++ {
+			// The unit straddles the 1000 byte cut for some pad.
+			text := strings.Repeat("a", 1000-pad) + unit + strings.Repeat("b", 50)
+			parts := splitInstagramText(text, 1000)
+			if strings.Join(parts, "") != text {
+				t.Fatalf("%s/%d: parts do not rejoin", name, pad)
+			}
+			for _, p := range parts {
+				if strings.HasPrefix(p, "\u200d") || strings.HasPrefix(p, "\u0301") || strings.HasPrefix(p, "\U0001F3FD") {
+					t.Fatalf("%s/%d: a part starts in the middle of a character: %q", name, pad, p[:8])
+				}
+				if strings.HasSuffix(p, "\u200d") {
+					t.Fatalf("%s/%d: a part ends in the middle of a character", name, pad)
+				}
+			}
+		}
 	}
 }

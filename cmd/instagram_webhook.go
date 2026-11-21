@@ -283,7 +283,7 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 		ContentType:      cmodels.ContentTypeText,
 		SourceID:         null.StringFrom(ev.MID),
 		Attachments:      attachments,
-	}); err != nil {
+	}, ev.Timestamp); err != nil {
 		return fmt.Errorf("recording instagram app reply: %w", err)
 	}
 	return nil

@@ -182,6 +182,12 @@ func (m *Manager) sendOutgoingMessage(message models.Message) {
 		return false
 	}
 
+	if m.failedEarlierInstagramPart(message) {
+		m.RecordWhatsAppSendFailure(message.UUID, m.i18n.T("conversation.instagram.error.earlierPartFailed"))
+		handleError(errors.New("an earlier part of this instagram reply failed"), "not sending a later part of a failed instagram reply")
+		return
+	}
+
 	// Get inbox
 	inb, err := m.inboxStore.Get(message.InboxID)
 	if handleError(err, "error fetching inbox") {
@@ -744,14 +750,13 @@ func (m *Manager) QueueReply(media []mmodels.Media, inboxID, senderID, contactID
 		MessageReceiverID: contactID,
 		Meta:              metaJSON,
 	}
-	if len(extraParts) == 0 {
-		if err := m.InsertMessage(&message); err != nil {
-			return models.Message{}, err
-		}
-		return message, nil
+	if len(extraParts) > 0 {
+		return m.queueInstagramParts(message, extraParts, metaMap)
 	}
-
-	return m.queueInstagramParts(message, extraParts, metaMap)
+	if err := m.InsertMessage(&message); err != nil {
+		return models.Message{}, err
+	}
+	return message, nil
 }
 
 // InsertMessage inserts a message and attaches the media to the message.

@@ -796,6 +796,7 @@
   "conversation.hideQuotedText": "Hide quoted text",
   "conversation.instagram.csatMessage": "Your conversation has been resolved. How did we do? Rate your experience: {link}",
   "conversation.instagram.error.contactNotLinked": "This contact has no Instagram account linked, so we cannot reply on Instagram.",
+  "conversation.instagram.error.earlierPartFailed": "This part was not sent because an earlier part of the same reply failed.",
   "conversation.instagram.error.imageOnly": "Instagram replies can only include JPEG or PNG photos.",
   "conversation.instagram.error.imageTooLarge": "This photo is larger than {size} MB, the Instagram limit.",
   "conversation.instagram.error.oneAttachment": "Instagram takes one photo per message.",

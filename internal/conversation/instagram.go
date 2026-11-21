@@ -27,11 +27,18 @@ const (
 
 var instagramImageTypes = []string{"image/jpeg", "image/png"}
 
+// instagramProviderStatusRead is the provider_status Instagram read receipts store.
+const instagramProviderStatusRead = "read"
+
+// instagramReplyGroupKey ties the messages of one split reply together, so a failed part can fail the parts after it.
+const instagramReplyGroupKey = "instagram_reply_group"
+
 // InstagramAppReplyMetaKey marks an outgoing message that staff sent from the Instagram phone app.
 const InstagramAppReplyMetaKey = "instagram_app_reply"
 
 // RecordInstagramAppReply stores a reply sent from the Instagram phone app as a sent team reply. It never enters the send queue.
-func (m *Manager) RecordInstagramAppReply(msg models.Message) (models.Message, error) {
+// sentAt is when Instagram says the reply was sent: a reply stored after a retry keeps its place in the thread. Zero means now.
+func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) (models.Message, error) {
 	systemUser, err := m.userStore.GetSystemUser()
 	if err != nil {
 		return models.Message{}, err
@@ -45,9 +52,27 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message) (models.Message, e
 	if err := m.uploadMessageAttachments(&msg); err != nil {
 		return models.Message{}, err
 	}
-	if err := m.InsertMessage(&msg); err != nil {
+	tx, err := m.db.Beginx()
+	if err != nil {
+		m.lo.Error("error beginning message insert transaction", "error", err)
+		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	defer tx.Rollback()
+	inlineUUIDs, err := m.InsertMessageTx(tx, &msg)
+	if err != nil {
 		return models.Message{}, err
 	}
+	if !sentAt.IsZero() {
+		if _, err := tx.Exec(`UPDATE conversation_messages SET created_at = $1 WHERE id = $2`, sentAt, msg.ID); err != nil {
+			m.lo.Error("error setting the time of an instagram app reply", "message_id", msg.ID, "error", err)
+			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		m.lo.Error("error committing message insert transaction", "error", err)
+		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	m.AfterMessageInsert(&msg, inlineUUIDs)
 	m.recordAgentReply(msg)
 	return msg, nil
 }
@@ -68,7 +93,7 @@ func (m *Manager) ApplyInstagramSeen(mid string, at time.Time) error {
 	}
 	ts := at.UTC().Format(time.RFC3339)
 	patch, err := json.Marshal(map[string]any{
-		"provider_status":            WhatsAppStatusRead,
+		"provider_status":            instagramProviderStatusRead,
 		"provider_status_updated_at": ts,
 		"provider_read_at":           ts,
 	})
@@ -148,10 +173,7 @@ func (m *Manager) prepareInstagramOutbound(inboxRecord imodels.Inbox, conversati
 func splitInstagramText(text string, max int) []string {
 	var parts []string
 	for len(text) > max {
-		cut := max
-		for cut > 0 && !utf8.RuneStart(text[cut]) {
-			cut--
-		}
+		cut := graphemeCut(text, max)
 		at := strings.LastIndexFunc(text[:cut], unicode.IsSpace)
 		if at <= 0 {
 			parts = append(parts, text[:cut])
@@ -163,6 +185,32 @@ func splitInstagramText(text string, max int) []string {
 		text = strings.TrimLeftFunc(text[at+width:], unicode.IsSpace)
 	}
 	return append(parts, text)
+}
+
+// graphemeCut returns where to cut text at most max bytes in: never inside a rune and, when a clean break exists, never inside a character
+// built from several runes (letter plus accent, emoji with a skin tone or joiners).
+func graphemeCut(text string, max int) int {
+	cut := max
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	safe := cut
+	for safe > 0 {
+		next, _ := utf8.DecodeRuneInString(text[safe:])
+		prev, size := utf8.DecodeLastRuneInString(text[:safe])
+		if !continuesCharacter(next) && prev != zeroWidthJoiner {
+			return safe
+		}
+		safe -= size
+	}
+	// One unbreakable character longer than max: cut it at the rune boundary.
+	return cut
+}
+
+const zeroWidthJoiner = '\u200d'
+
+func continuesCharacter(r rune) bool {
+	return r == zeroWidthJoiner || unicode.In(r, unicode.Mn, unicode.Me, unicode.Mc) || (r >= 0x1F3FB && r <= 0x1F3FF)
 }
 
 // sendInstagramCSAT sends the rating link inside the 24-hour window. Outside it the survey is skipped.
@@ -199,9 +247,20 @@ func (m *Manager) InstagramSeenTarget(uuid string, userID int, messageUUID strin
 	return row.InboxID, igsid, nil
 }
 
-// queueInstagramParts queues a long Instagram reply whole or not at all. The first message is the one returned, and the echo id belongs to it alone.
+// queueInstagramParts queues a long Instagram reply whole or not at all. The first message is the one returned, and the echo id and citations belong to it alone.
 func (m *Manager) queueInstagramParts(message models.Message, extraParts []string, metaMap map[string]any) (models.Message, error) {
+	group, err := stringutil.RandomAlphanumeric(16)
+	if err != nil {
+		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	metaMap[instagramReplyGroupKey] = group
+	firstMeta, err := json.Marshal(metaMap)
+	if err != nil {
+		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	message.Meta = firstMeta
 	delete(metaMap, "echo_id")
+	delete(metaMap, "ai_article_ids")
 	extraMeta, err := json.Marshal(metaMap)
 	if err != nil {
 		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
@@ -216,6 +275,25 @@ func (m *Manager) queueInstagramParts(message models.Message, extraParts []strin
 		return models.Message{}, err
 	}
 	return message, nil
+}
+
+// failedEarlierInstagramPart reports whether an earlier part of the same split reply already failed. Parts go out one at a time in order, so the guest must never get part 2 without part 1.
+func (m *Manager) failedEarlierInstagramPart(message models.Message) bool {
+	var meta map[string]any
+	if json.Unmarshal(message.Meta, &meta) != nil {
+		return false
+	}
+	group, _ := meta[instagramReplyGroupKey].(string)
+	if group == "" {
+		return false
+	}
+	var failed bool
+	if err := m.db.Get(&failed, `SELECT EXISTS (SELECT 1 FROM conversation_messages WHERE conversation_id = $1 AND id < $2 AND status = 'failed' AND meta->>$3 = $4)`,
+		message.ConversationID, message.ID, instagramReplyGroupKey, group); err != nil {
+		m.lo.Error("error checking earlier parts of an instagram reply", "message_uuid", message.UUID, "error", err)
+		return false
+	}
+	return failed
 }
 
 // insertMessages inserts the messages in one transaction. The post-commit effects run only once it has committed.
