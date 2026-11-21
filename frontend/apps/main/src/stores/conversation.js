@@ -952,6 +952,8 @@ export const useConversationStore = defineStore('conversation', () => {
   function updateConversationLastMessage (uuid, message) {
     const conv = conversations.data?.find(c => c.uuid === uuid)
     if (!conv) return
+    // A late, older message (e.g. an Instagram phone reply) must not replace a newer preview.
+    if (conv.last_message_at && Date.parse(message.created_at) < Date.parse(conv.last_message_at)) return
     conv.last_message = message.text_content || message.content || getMediaPreview(message.attachments)
     conv.last_message_at = message.created_at
     conv.last_message_sender = message.sender_type

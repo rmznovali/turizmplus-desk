@@ -546,3 +546,36 @@ describe('conversation read state', () => {
     expect(store.conversationMessages.map(message => message.uuid)).toEqual([oldMessage.uuid, reply.uuid])
   })
 })
+
+describe('instagram phone-app replies', () => {
+  it('keeps a late older message out of the list preview', () => {
+    const store = setup()
+    store.conversations.data[0].last_message = 'newest'
+    store.updateConversationLastMessage('conversation-a', {
+      text_content: 'late phone reply', created_at: '2025-12-31T23:59:00Z', sender_type: 'agent'
+    })
+    expect(store.conversations.data[0].last_message).toBe('newest')
+    expect(store.conversations.data[0].last_message_at).toBe(reply.created_at)
+    store.updateConversationLastMessage('conversation-a', {
+      text_content: 'fresh', created_at: '2026-01-01T00:00:05Z', sender_type: 'contact'
+    })
+    expect(store.conversations.data[0].last_message).toBe('fresh')
+    expect(store.conversations.data[0].last_message_at).toBe('2026-01-01T00:00:05Z')
+  })
+
+  it('does not count a phone-app reply as unread, but counts other system messages', () => {
+    const store = setup()
+    const client = new WebSocketClient()
+    client.socket = {}
+    vi.spyOn(store, 'updateConversationMessage').mockResolvedValue()
+    const push = extra => client.handleMessage({ target: client.socket, data: JSON.stringify({
+      type: 'new_message', data: {
+        ...reply, type: 'outgoing', sender_type: 'agent', sender_id: 99, conversation_uuid: 'conversation-a', ...extra
+      }
+    }) })
+    push({ instagram_app_reply: true })
+    expect(store.conversations.data[0].unread_message_count).toBe(2)
+    push({})
+    expect(store.conversations.data[0].unread_message_count).toBe(3)
+  })
+})

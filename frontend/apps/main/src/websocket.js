@@ -111,7 +111,8 @@ export class WebSocketClient {
             }
           }
 
-          if (!isOwnMessage && this.convStore.isConversationInList(uuid)) {
+          // Instagram phone-app replies come from the system user but are our own team's words.
+          if (!isOwnMessage && !data.data.instagram_app_reply && this.convStore.isConversationInList(uuid)) {
             this.convStore.incrementUnread(uuid, data.data.created_at)
           }
 
