@@ -433,7 +433,7 @@ func TestInstagramEchoFromPhoneIsTeamReply(t *testing.T) {
 func TestInstagramEchoWaitsForInFlightSend(t *testing.T) {
 	prev := instagramEchoWait
 	t.Cleanup(func() { instagramEchoWait = prev })
-	run := func(t *testing.T, storeMid bool) error {
+	run := func(t *testing.T, storeMid bool, mid string) error {
 		app, db, _, _ := newInstagramTestApp(t)
 		withInstagramIngest(t, app, db)
 		seedIngestInstagramInbox(t, db, igAccount, true)
@@ -444,23 +444,32 @@ func TestInstagramEchoWaitsForInFlightSend(t *testing.T) {
 		go func() { errCh <- ingestInstagramEvent(t.Context(), app, igEcho("mid.race", "IGSID1", "ok")) }()
 		if storeMid {
 			time.Sleep(300 * time.Millisecond)
-			if _, err := db.Exec(`UPDATE conversation_messages SET source_id = 'mid.race', status = 'sent' WHERE conversation_id = $1 AND type = 'outgoing'`, convID); err != nil {
+			if _, err := db.Exec(`UPDATE conversation_messages SET source_id = $2, status = 'sent' WHERE conversation_id = $1 AND type = 'outgoing'`, convID, mid); err != nil {
 				t.Fatal(err)
 			}
 		}
 		err := <-errCh
-		if n := igCount(t, db, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, convID); n != 1 {
-			t.Fatalf("outgoing rows = %d, want 1", n)
+		want := 1
+		if mid == "mid.other" {
+			want = 2
+		}
+		if n := igCount(t, db, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, convID); n != want {
+			t.Fatalf("outgoing rows = %d, want %d", n, want)
 		}
 		return err
 	}
 	t.Run("mid stored while waiting", func(t *testing.T) {
-		if err := run(t, true); err != nil {
+		if err := run(t, true, "mid.race"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("send resolves to another mid, phone reply still recorded", func(t *testing.T) {
+		if err := run(t, true, "mid.other"); err != nil {
 			t.Fatal(err)
 		}
 	})
 	t.Run("send never finishes", func(t *testing.T) {
-		if err := run(t, false); !errors.Is(err, errInstagramEchoPending) {
+		if err := run(t, false, ""); !errors.Is(err, errInstagramEchoPending) {
 			t.Fatalf("err = %v, want errInstagramEchoPending", err)
 		}
 	})
@@ -484,5 +493,27 @@ func TestInstagramSeenMarksRead(t *testing.T) {
 	}
 	if status != "read" {
 		t.Fatalf("provider_status = %q", status)
+	}
+}
+
+func TestInstagramEchoRechecksAfterSendCompletes(t *testing.T) {
+	app, db, _, _ := newInstagramTestApp(t)
+	withInstagramIngest(t, app, db)
+	seedIngestInstagramInbox(t, db, igAccount, true)
+	convID, _ := seedIGGuestConversation(t, app, db, "IGSID1")
+	insertIGOutgoing(t, db, convID, "pending", nil)
+	// The send finishes and stores its mid between the in-flight read and the existence read.
+	instagramEchoBetweenChecks = func() {
+		instagramEchoBetweenChecks = nil
+		if _, err := db.Exec(`UPDATE conversation_messages SET source_id = 'mid.late', status = 'sent' WHERE conversation_id = $1 AND type = 'outgoing'`, convID); err != nil {
+			t.Error(err)
+		}
+	}
+	t.Cleanup(func() { instagramEchoBetweenChecks = nil })
+	if err := ingestInstagramEvent(t.Context(), app, igEcho("mid.late", "IGSID1", "ok")); err != nil {
+		t.Fatal(err)
+	}
+	if n := igCount(t, db, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, convID); n != 1 {
+		t.Fatalf("outgoing rows = %d, want 1", n)
 	}
 }

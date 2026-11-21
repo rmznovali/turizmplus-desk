@@ -1420,11 +1420,12 @@ WHERE id = $1;
 UPDATE conversations SET assigned_team_id = NULLIF($2, 0) WHERE id = $1;
 
 -- name: has-inflight-outgoing
--- A reply we queued but whose provider message id is not stored yet.
+-- A reply we queued but whose provider message id is not stored yet. A pending message can wait in the send queue for long, so it has no age cap.
 SELECT EXISTS (
   SELECT 1 FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id
   WHERE c.contact_id = $1 AND c.inbox_id = $2 AND m.type = 'outgoing' AND m.private = false
-    AND m.source_id IS NULL AND m.status IN ('pending', 'sent') AND m.created_at > NOW() - INTERVAL '2 minutes');
+    AND m.source_id IS NULL
+    AND (m.status = 'pending' OR (m.status = 'sent' AND m.created_at > NOW() - INTERVAL '2 minutes')));
 
 -- name: apply-instagram-seen
 -- Instagram names the newest message the guest read, so everything we sent before it is read too.

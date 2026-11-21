@@ -33,6 +33,7 @@ var (
 	errNoEnabledInstagramInbox = errors.New("no enabled instagram inbox for event")
 	errInstagramEchoPending    = errors.New("instagram echo is waiting for an in-flight send")
 	instagramEchoWait          = 2 * time.Second // var so tests can shorten it
+	instagramEchoBetweenChecks func()            // test seam: runs between the in-flight and existence reads
 
 	// instagramGuestLocks serializes the events of one guest, so a redelivered mid cannot be stored twice.
 	instagramGuestLocks = &keyedLock{entries: make(map[string]*keyedLockEntry)}
@@ -211,18 +212,19 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 		return fmt.Errorf("resolving contact: %w", err)
 	}
 
-	inFlight, err := app.conversation.HasInFlightOutgoing(contactID, inboxID)
-	if err != nil {
-		return fmt.Errorf("checking in-flight send: %w", err)
-	}
-	for deadline := time.Now().Add(instagramEchoWait); inFlight; {
+	// Read "in flight" first and "exists" second: a send that finished before the first read has its mid stored by the second.
+	for deadline := time.Now().Add(instagramEchoWait); ; {
+		inFlight, err := app.conversation.HasInFlightOutgoing(contactID, inboxID)
+		if err != nil {
+			return fmt.Errorf("checking in-flight send: %w", err)
+		}
+		if instagramEchoBetweenChecks != nil {
+			instagramEchoBetweenChecks()
+		}
 		if exists, err := app.conversation.MessageExists(ev.MID); err != nil {
 			return fmt.Errorf("checking duplicate: %w", err)
 		} else if exists {
 			return nil
-		}
-		if inFlight, err = app.conversation.HasInFlightOutgoing(contactID, inboxID); err != nil {
-			return fmt.Errorf("checking in-flight send: %w", err)
 		}
 		if !inFlight {
 			break

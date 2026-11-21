@@ -126,10 +126,10 @@ func TestHasInFlightOutgoing(t *testing.T) {
 	check(false, "has source id")
 	insertOutgoing(t, db, conv, "pending", true, nil, "0 seconds")
 	check(false, "private note")
-	insertOutgoing(t, db, conv, "pending", false, nil, "3 minutes")
-	check(false, "too old")
-	insertOutgoing(t, db, conv, "pending", false, nil, "0 seconds")
-	check(true, "pending without source id")
+	insertOutgoing(t, db, conv, "sent", false, nil, "3 minutes")
+	check(false, "sent without source id, too old")
+	insertOutgoing(t, db, conv, "pending", false, nil, "10 minutes")
+	check(true, "old pending is still in flight")
 }
 
 func TestApplyInstagramSeenMarksEarlierMessages(t *testing.T) {
