@@ -62,9 +62,9 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 	// A reply stored late must not drag the conversation back in time, nor answer a guest message that came after it.
 	var latest struct {
 		LastMessageAt sql.NullTime `db:"last_message_at"`
-		LastIncoming  sql.NullTime `db:"last_incoming"`
+		LastInbound   sql.NullTime `db:"last_inbound_at"`
 	}
-	if err := tx.Get(&latest, `SELECT c.last_message_at, (SELECT MAX(created_at) FROM conversation_messages WHERE conversation_id = c.id AND type = 'incoming') AS last_incoming FROM conversations c WHERE c.id = $1`, msg.ConversationID); err != nil {
+	if err := tx.Get(&latest, `SELECT c.last_message_at, c.last_inbound_at FROM conversations c WHERE c.id = $1`, msg.ConversationID); err != nil {
 		m.lo.Error("error reading the conversation before an instagram app reply", "conversation_id", msg.ConversationID, "error", err)
 		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
@@ -72,27 +72,61 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 	if err != nil {
 		return models.Message{}, err
 	}
-	answersLatest := true
+	answersLatest, skipLastMessage := true, false
 	if !sentAt.IsZero() {
 		if _, err := tx.Exec(`UPDATE conversation_messages SET created_at = $1 WHERE id = $2`, sentAt, msg.ID); err != nil {
 			m.lo.Error("error setting the time of an instagram app reply", "message_id", msg.ID, "error", err)
 			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 		}
-		// The row keeps the event time for the thread order. The list and the live view only move forward.
-		if !latest.LastMessageAt.Valid || !sentAt.Before(latest.LastMessageAt.Time) {
-			msg.CreatedAt = sentAt
-		}
-		answersLatest = !latest.LastIncoming.Valid || !sentAt.Before(latest.LastIncoming.Time)
+		msg.CreatedAt = sentAt
+		// An older reply must not become the conversation's last message.
+		skipLastMessage = latest.LastMessageAt.Valid && sentAt.Before(latest.LastMessageAt.Time)
+		// last_inbound_at is the guest's event time, the same clock as sentAt.
+		answersLatest = !latest.LastInbound.Valid || !sentAt.Before(latest.LastInbound.Time)
 	}
 	if err := tx.Commit(); err != nil {
 		m.lo.Error("error committing message insert transaction", "error", err)
 		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
-	m.AfterMessageInsert(&msg, inlineUUIDs)
+	m.afterInstagramAppReplyInsert(&msg, inlineUUIDs, skipLastMessage)
 	if answersLatest {
 		m.recordAgentReply(msg)
 	}
 	return msg, nil
+}
+
+// afterInstagramAppReplyInsert is AfterMessageInsert for a phone reply, optionally leaving the conversation's last message alone.
+// It repeats AfterMessageInsert's steps because upstream's always overwrites the last message.
+func (m *Manager) afterInstagramAppReplyInsert(message *models.Message, inlineUUIDs []string, skipLastMessage bool) {
+	if !skipLastMessage {
+		m.AfterMessageInsert(message, inlineUUIDs)
+		return
+	}
+	m.addConversationParticipant(message.SenderID, message.ConversationUUID)
+
+	lastMessage := message.TextContent
+	if strings.TrimSpace(lastMessage) == "" {
+		switch {
+		case len(message.Media) > 0:
+			lastMessage = m.getMediaPreview(message.Media[0])
+		case len(inlineUUIDs) > 0:
+			lastMessage = m.i18n.T("globals.terms.image")
+		}
+	}
+	var convItem *models.ConversationListItem
+	if item, err := m.GetConversationListItem(message.ConversationUUID); err == nil {
+		convItem = &item
+	} else {
+		m.lo.Error("error fetching conversation list item for broadcast", "uuid", message.ConversationUUID, "error", err)
+	}
+	m.BroadcastNewMessage(message, convItem, lastMessage)
+
+	if refetched, err := m.GetMessage(message.UUID); err != nil {
+		m.lo.Error("error fetching message after insert", "error", err)
+	} else {
+		*message = refetched
+	}
+	m.webhookStore.TriggerEvent(wmodels.EventMessageCreated, message)
 }
 
 // RunInstagramNewConversationRules runs the new-conversation rules of a thread a phone-app reply already announced, so it is not announced twice.

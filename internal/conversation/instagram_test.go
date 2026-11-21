@@ -565,7 +565,7 @@ func TestLateInstagramAppReplyDoesNotAnswerANewerGuestMessage(t *testing.T) {
 	guestAt := time.Now().Add(-1 * time.Minute).Truncate(time.Second)
 	db.MustExec(`INSERT INTO conversation_messages (type, status, conversation_id, content, text_content, sender_id, sender_type, private, content_type, source_id, meta, created_at)
 		VALUES ('incoming', 'received', $1, 'Merhaba', 'Merhaba', $2, 'contact', false, 'text', 'mid.guest.new', '{}', $3)`, conv.ID, conv.ContactID, guestAt)
-	db.MustExec(`UPDATE conversations SET last_message_at = $2, waiting_since = $2 WHERE id = $1`, conv.ID, guestAt)
+	db.MustExec(`UPDATE conversations SET last_message_at = $2, last_inbound_at = $2, waiting_since = $2, last_message = 'Merhaba', last_message_sender = 'contact' WHERE id = $1`, conv.ID, guestAt)
 	sentAt := guestAt.Add(-30 * time.Minute)
 	got, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Late", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.late2"), Channel: "instagram"}, sentAt)
 	if err != nil {
@@ -579,10 +579,34 @@ func TestLateInstagramAppReplyDoesNotAnswerANewerGuestMessage(t *testing.T) {
 	if !created.Equal(sentAt) {
 		t.Fatalf("created_at = %v, want the event time %v", created, sentAt)
 	}
-	if lastAt.Before(guestAt) {
-		t.Fatalf("last_message_at moved back to %v", lastAt)
+	var lastMessage, lastSender string
+	if err := db.QueryRow(`SELECT last_message, last_message_sender FROM conversations WHERE id = $1`, conv.ID).Scan(&lastMessage, &lastSender); err != nil {
+		t.Fatal(err)
+	}
+	if lastMessage != "Merhaba" || lastSender != "contact" || !lastAt.Equal(guestAt) {
+		t.Fatalf("the late reply became the last message: %q by %q at %v", lastMessage, lastSender, lastAt)
 	}
 	if !waiting.Valid || len(m.slaStore.(*recordingSLA).metrics) != 0 {
 		t.Fatalf("the late reply answered the newer guest message: waiting=%v sla=%v", waiting, m.slaStore.(*recordingSLA).metrics)
+	}
+}
+
+// A guest message stored late by a queue retry has a recent insert time but an old event time: a phone answer after that event still answers it.
+func TestInstagramAppReplyAnswersALateStoredGuestMessage(t *testing.T) {
+	m, db, conv := newInstagramConversationTest(t)
+	eventAt := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	// Inserted just now (a retry), but sent 10 minutes ago.
+	db.MustExec(`INSERT INTO conversation_messages (type, status, conversation_id, content, text_content, sender_id, sender_type, private, content_type, source_id, meta)
+		VALUES ('incoming', 'received', $1, 'Merhaba', 'Merhaba', $2, 'contact', false, 'text', 'mid.guest.retry', '{}')`, conv.ID, conv.ContactID)
+	db.MustExec(`UPDATE conversations SET last_inbound_at = $2, waiting_since = $2 WHERE id = $1`, conv.ID, eventAt)
+	if _, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Yes", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.ans"), Channel: "instagram"}, eventAt.Add(5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	var waiting sql.NullTime
+	if err := db.Get(&waiting, `SELECT waiting_since FROM conversations WHERE id = $1`, conv.ID); err != nil {
+		t.Fatal(err)
+	}
+	if waiting.Valid || len(m.slaStore.(*recordingSLA).metrics) != 1 {
+		t.Fatalf("the phone answer did not count: waiting=%v sla=%v", waiting, m.slaStore.(*recordingSLA).metrics)
 	}
 }
