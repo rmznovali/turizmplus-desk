@@ -341,6 +341,9 @@ func handleDeleteInbox(r *fastglue.Request) error {
 	if recErr == nil && deleted.Channel == whatsappChannel.ChannelWhatsApp {
 		go repointWhatsAppWebhookAfterDelete(app, deleted)
 	}
+	if recErr == nil && deleted.Channel == instagramChannel.ChannelInstagram {
+		go unsubscribeInstagramAfterDelete(app, deleted)
+	}
 	return r.SendEnvelope(true)
 }
 

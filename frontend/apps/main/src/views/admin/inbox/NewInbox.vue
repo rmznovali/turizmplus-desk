@@ -46,6 +46,7 @@
           :isNewForm="true"
         />
       </div>
+      <InstagramInboxForm v-else-if="selectedChannel === 'instagram'" :isNewForm="true" />
     </div>
   </div>
 </template>
@@ -57,11 +58,13 @@ import { useRouter } from 'vue-router'
 import { CustomBreadcrumb } from '@shared-ui/components/ui/breadcrumb/index.js'
 import { Mail, MessageCircle } from 'lucide-vue-next'
 import WhatsAppIcon from '@main/components/icons/WhatsAppIcon.vue'
+import InstagramIcon from '@main/components/icons/InstagramIcon.vue'
 import MenuCard from '@main/components/layout/MenuCard.vue'
 import FormGrid from '@shared-ui/components/FormGrid.vue'
 import EmailInboxForm from '@/features/admin/inbox/EmailInboxForm.vue'
 import LivechatInboxForm from '@/features/admin/inbox/LivechatInboxForm.vue'
 import WhatsAppInboxForm from '@/features/admin/inbox/WhatsAppInboxForm.vue'
+import InstagramInboxForm from '@/features/admin/inbox/InstagramInboxForm.vue'
 import api from '@/api'
 import { EMITTER_EVENTS } from '@/constants/emitterEvents.js'
 import { useEmitter } from '@/composables/useEmitter'
@@ -116,6 +119,12 @@ const channels = [
     onClick: selectWhatsAppChannel,
     icon: WhatsAppIcon,
     badge: t('globals.terms.beta')
+  },
+  {
+    title: t('globals.terms.instagram'),
+    subTitle: t('admin.inbox.instagram.help'),
+    onClick: () => selectChannel('instagram'),
+    icon: InstagramIcon
   }
 ]
 

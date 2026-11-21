@@ -659,6 +659,14 @@ const initiateOAuthFlow = (provider, data) =>
     }
   })
 
+const getInstagramConnectStatus = () => http.get('/api/v1/inboxes/instagram/status')
+const startInstagramConnect = (data) =>
+  http.post('/api/v1/inboxes/instagram/authorize', data, {
+    headers: {
+      'Content-Type': 'application/json'
+    }
+  })
+
 // User notifications (in-app)
 const getNotifications = (params) => http.get('/api/v1/notifications', { params })
 const getNotificationStats = () => http.get('/api/v1/notifications/stats')
@@ -922,6 +930,8 @@ export default {
   generateAPIKey,
   revokeAPIKey,
   initiateOAuthFlow,
+  getInstagramConnectStatus,
+  startInstagramConnect,
   getNotifications,
   getNotificationStats,
   markNotificationAsRead,

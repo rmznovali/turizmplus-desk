@@ -204,6 +204,11 @@ func initHandlers(g *fastglue.Fastglue, hub *ws.Hub) {
 	g.POST("/api/v1/inboxes/oauth/{provider}/authorize", perm(handleOAuthAuthorize, "inboxes:manage"))
 	g.GET("/api/v1/inboxes/oauth/{provider}/callback", perm(handleOAuthCallback, "inboxes:manage"))
 
+	// Instagram connect flow.
+	g.GET("/api/v1/inboxes/instagram/status", perm(handleInstagramConnectStatus, "inboxes:manage"))
+	g.POST("/api/v1/inboxes/instagram/authorize", perm(handleInstagramAuthorize, "inboxes:manage"))
+	g.GET("/api/v1/inboxes/instagram/callback", perm(handleInstagramCallback, "inboxes:manage"))
+
 	// Roles.
 	g.GET("/api/v1/roles", auth(handleGetRoles))
 	g.GET("/api/v1/roles/{id}", perm(handleGetRole, "roles:manage"))

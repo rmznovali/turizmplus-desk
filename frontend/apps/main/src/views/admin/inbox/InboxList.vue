@@ -67,6 +67,12 @@ onMounted(async () => {
       msg = t('inbox.oauthNotFound')
     } else if (errorCode === 'email_mismatch') {
       msg = t('inbox.oauthEmailMismatch')
+    } else if (errorCode === 'instagram_already_connected') {
+      msg = t('admin.inbox.instagram.error.alreadyConnected')
+    } else if (errorCode === 'instagram_account_mismatch') {
+      msg = t('admin.inbox.instagram.error.accountMismatch')
+    } else if (errorCode === 'instagram_subscribe_failed') {
+      msg = t('admin.inbox.instagram.error.subscribeFailed')
     } else {
       msg = t('toast.errorConnectingInbox')
     }
@@ -78,7 +84,9 @@ onMounted(async () => {
     }, 500)
   } else if (successCode) {
     const msg =
-      successCode === 'oauth_reconnected' ? t('toast.inboxReconnected') : t('toast.inboxConnected')
+      successCode === 'oauth_reconnected' || successCode === 'instagram_reconnected'
+        ? t('toast.inboxReconnected')
+        : t('toast.inboxConnected')
     setTimeout(() => {
       emitter.emit(EMITTER_EVENTS.SHOW_TOAST, { description: msg })
     }, 500)
