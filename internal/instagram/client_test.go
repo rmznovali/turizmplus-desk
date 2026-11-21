@@ -309,8 +309,8 @@ func TestDownloadMediaRefusesUnknownHost(t *testing.T) {
 	hit := false
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) { hit = true })
 	for _, u := range []string{"http://evil.example.com/x", "https://evil.example.com/x", "https://cdninstagram.com.evil.com/x", "ftp://x.cdninstagram.com/x"} {
-		if _, _, err := c.DownloadMedia(context.Background(), u, 100); err == nil {
-			t.Errorf("%s: expected refusal", u)
+		if _, _, err := c.DownloadMedia(context.Background(), u, 100); !errors.Is(err, ErrMediaRefused) {
+			t.Errorf("%s: expected ErrMediaRefused, got %v", u, err)
 		}
 	}
 	if hit {
@@ -327,8 +327,8 @@ func TestDownloadMediaRefusesRedirectToDisallowedHost(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, target+"/secret", http.StatusFound)
 	})
-	if _, _, err := c.DownloadMedia(context.Background(), c.baseURL+"/media/a.jpg", 100); err == nil {
-		t.Fatal("expected redirect refusal")
+	if _, _, err := c.DownloadMedia(context.Background(), c.baseURL+"/media/a.jpg", 100); !errors.Is(err, ErrMediaRefused) {
+		t.Fatalf("expected ErrMediaRefused through the redirect, got %v", err)
 	}
 	if hit {
 		t.Fatal("request reached the redirect target")

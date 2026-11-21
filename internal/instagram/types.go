@@ -20,6 +20,9 @@ var Scopes = []string{"instagram_business_basic", "instagram_business_manage_mes
 // ErrMediaTooLarge is permanent, a retry cannot help.
 var ErrMediaTooLarge = errors.New("media exceeds the configured size limit")
 
+// ErrMediaRefused means the client will not fetch that media URL (bad scheme or host, also on a redirect). Permanent.
+var ErrMediaRefused = errors.New("refusing to download")
+
 // Account is the pair needed to call the Graph API for one connected Instagram professional account.
 type Account struct {
 	InstagramID string

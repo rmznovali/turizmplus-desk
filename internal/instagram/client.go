@@ -251,7 +251,7 @@ func (c *Client) DownloadMedia(ctx context.Context, mediaURL string, maxBytes in
 func (c *Client) checkMediaHost(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return fmt.Errorf("refusing to download malformed url")
+		return fmt.Errorf("%w: malformed url", ErrMediaRefused)
 	}
 	host := strings.ToLower(u.Hostname())
 	// The test override is trusted on its own scheme, everything else must be https.
@@ -261,14 +261,14 @@ func (c *Client) checkMediaHost(raw string) error {
 		}
 	}
 	if u.Scheme != "https" {
-		return fmt.Errorf("refusing to download non-https url")
+		return fmt.Errorf("%w: non-https url", ErrMediaRefused)
 	}
 	for _, suffix := range mediaHostSuffixes {
 		if host == suffix || strings.HasSuffix(host, "."+suffix) {
 			return nil
 		}
 	}
-	return fmt.Errorf("refusing to download from unexpected host %q", host)
+	return fmt.Errorf("%w: unexpected host %q", ErrMediaRefused, host)
 }
 
 func (c *Client) versioned(path string) string {
@@ -342,6 +342,14 @@ func (c *Client) do(ctx context.Context, method, endpoint, bearer string, body i
 
 // transportError drops the *url.Error wrapper, whose text carries the request URL and so possibly a token.
 func transportError(err error) error {
+	// The refusal text carries no token or secret, and callers classify it as permanent.
+	if errors.Is(err, ErrMediaRefused) {
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return ue.Err
+		}
+		return err
+	}
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		err = ue.Err

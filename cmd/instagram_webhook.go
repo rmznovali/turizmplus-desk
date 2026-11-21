@@ -340,14 +340,14 @@ func instagramFileKind(contentType string) string {
 }
 
 // isPermanentInstagramMediaError reports whether a retry cannot help: a 4xx answer (except 408 and 429), or a URL the client refuses to fetch.
-// The client flattens network errors into plain text, so anything unrecognised is treated as transient.
+// Anything unrecognised, such as a network error, is treated as transient.
 func isPermanentInstagramMediaError(err error) bool {
 	var ae *instagram.APIError
 	if errors.As(err, &ae) {
 		return ae.StatusCode >= 400 && ae.StatusCode < 500 &&
 			ae.StatusCode != http.StatusRequestTimeout && ae.StatusCode != http.StatusTooManyRequests
 	}
-	return strings.Contains(err.Error(), "refusing to download")
+	return errors.Is(err, instagram.ErrMediaRefused)
 }
 
 // instagramMessageContent builds the stored text: the guest's text, then one line per shared item, then placeholders for media that could not be saved.

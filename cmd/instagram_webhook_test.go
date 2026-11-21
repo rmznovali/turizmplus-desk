@@ -1,9 +1,13 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -315,5 +319,47 @@ func TestInstagramNewConversationRunsAutomationRules(t *testing.T) {
 			t.Fatalf("conversation was not assigned to the AI assistant: %v", assigned)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestIsPermanentInstagramMediaError(t *testing.T) {
+	// A real DownloadMedia call whose server redirects to a host the client refuses.
+	redirecting := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://evil.example.com/x", http.StatusFound)
+	}))
+	defer redirecting.Close()
+	client := instagram.New(nil)
+	client.SetBaseURL(redirecting.URL)
+	_, _, redirectErr := client.DownloadMedia(context.Background(), redirecting.URL+"/media/a.jpg", 100)
+	_, _, directErr := client.DownloadMedia(context.Background(), "https://evil.example.com/x", 100)
+
+	// A connection that cannot be made is a network error.
+	dead := httptest.NewServer(http.NotFoundHandler())
+	deadURL := dead.URL
+	dead.Close()
+	client.SetBaseURL(deadURL)
+	_, _, netErr := client.DownloadMedia(context.Background(), deadURL+"/media/a.jpg", 100)
+
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"403":              {&instagram.APIError{StatusCode: 403}, true},
+		"404":              {&instagram.APIError{StatusCode: 404}, true},
+		"408":              {&instagram.APIError{StatusCode: 408}, false},
+		"429":              {&instagram.APIError{StatusCode: 429}, false},
+		"500":              {&instagram.APIError{StatusCode: 500}, false},
+		"direct refusal":   {directErr, true},
+		"redirect refusal": {redirectErr, true},
+		"network error":    {netErr, false},
+		"deadline":         {context.DeadlineExceeded, false},
+		"plain error":      {errors.New("boom"), false},
+	} {
+		if tc.err == nil {
+			t.Fatalf("%s: setup produced no error", name)
+		}
+		if got := isPermanentInstagramMediaError(tc.err); got != tc.want {
+			t.Errorf("%s: permanent=%v want %v (%v)", name, got, tc.want, tc.err)
+		}
 	}
 }
