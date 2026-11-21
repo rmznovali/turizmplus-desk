@@ -13,12 +13,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/abhinavxd/libredesk/internal/ssrf"
 	"github.com/zerodha/logf"
 )
 
 const (
 	defaultTimeout = 30 * time.Second
 	mediaTimeout   = 5 * time.Minute
+	maxRedirects   = 5
 )
 
 var mediaHostSuffixes = []string{"cdninstagram.com", "fbcdn.net", "fbsbx.com", "instagram.com", "facebook.com"}
@@ -36,13 +38,29 @@ type Client struct {
 }
 
 func New(lo *logf.Logger) *Client {
-	return &Client{
-		httpClient:      &http.Client{Timeout: defaultTimeout},
-		mediaHTTPClient: &http.Client{Timeout: mediaTimeout},
-		lo:              lo,
-		graphURL:        defaultGraphURL,
-		oauthURL:        defaultOAuthAPIURL,
-		authorizeURL:    defaultAuthorizeURL,
+	c := &Client{
+		httpClient:   &http.Client{Timeout: defaultTimeout},
+		lo:           lo,
+		graphURL:     defaultGraphURL,
+		oauthURL:     defaultOAuthAPIURL,
+		authorizeURL: defaultAuthorizeURL,
+	}
+	// The dial guard refuses private IPs, so a redirect cannot reach internal hosts.
+	c.mediaHTTPClient = c.newMediaClient(ssrf.NewTransport(ssrf.NewControl(true, nil, lo), 10*time.Second))
+	return c
+}
+
+// newMediaClient re-checks the host allowlist on every redirect hop.
+func (c *Client) newMediaClient(rt http.RoundTripper) *http.Client {
+	return &http.Client{
+		Timeout:   mediaTimeout,
+		Transport: rt,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= maxRedirects {
+				return errors.New("too many redirects")
+			}
+			return c.checkMediaHost(req.URL.String())
+		},
 	}
 }
 
@@ -50,6 +68,8 @@ func New(lo *logf.Logger) *Client {
 func (c *Client) SetBaseURL(u string) {
 	u = strings.TrimRight(u, "/")
 	c.baseURL, c.graphURL, c.oauthURL, c.authorizeURL = u, u, u, u
+	// Test servers listen on loopback, which the dial guard would block.
+	c.mediaHTTPClient = c.newMediaClient(http.DefaultTransport)
 }
 
 func (c *Client) SetAuthErrorHook(fn func(acc Account)) { c.onAuthError = fn }
@@ -84,8 +104,18 @@ func (c *Client) ExchangeCode(ctx context.Context, appID, appSecret, redirectURI
 	if err != nil {
 		return "", err
 	}
-	var resp tokenResponse
-	if err := json.Unmarshal(body, &resp); err != nil || resp.AccessToken == "" {
+	// Meta documents both a flat answer and one wrapped in a data array.
+	var resp struct {
+		tokenResponse
+		Data []tokenResponse `json:"data"`
+	}
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return "", errors.New("decoding token response")
+	}
+	if resp.AccessToken == "" && len(resp.Data) > 0 {
+		resp.AccessToken = resp.Data[0].AccessToken
+	}
+	if resp.AccessToken == "" {
 		return "", errors.New("decoding token response")
 	}
 	return resp.AccessToken, nil

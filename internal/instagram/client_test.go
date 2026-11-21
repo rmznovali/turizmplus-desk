@@ -95,6 +95,16 @@ func TestExchangeCode(t *testing.T) {
 	}
 }
 
+func TestExchangeCodeDataArrayShape(t *testing.T) {
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, `{"data":[{"access_token":"SHORT2","user_id":"17841400000000001","permissions":"instagram_business_basic"}]}`)
+	})
+	got, err := c.ExchangeCode(context.Background(), "APP1", "SECRET1", "https://x/cb", "CODE1")
+	if err != nil || got != "SHORT2" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+}
+
 func TestExchangeLongLived(t *testing.T) {
 	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
 		expect(t, r, http.MethodGet, "/access_token")
@@ -305,5 +315,36 @@ func TestDownloadMediaRefusesUnknownHost(t *testing.T) {
 	}
 	if hit {
 		t.Fatal("request reached the test server")
+	}
+}
+
+func TestDownloadMediaRefusesRedirectToDisallowedHost(t *testing.T) {
+	hit := false
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hit = true }))
+	defer other.Close()
+	// localhost and 127.0.0.1 are different host names to the allowlist.
+	target := strings.Replace(other.URL, "127.0.0.1", "localhost", 1)
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target+"/secret", http.StatusFound)
+	})
+	if _, _, err := c.DownloadMedia(context.Background(), c.baseURL+"/media/a.jpg", 100); err == nil {
+		t.Fatal("expected redirect refusal")
+	}
+	if hit {
+		t.Fatal("request reached the redirect target")
+	}
+}
+
+func TestDownloadMediaStopsAfterTooManyRedirects(t *testing.T) {
+	n := 0
+	c := newTestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		n++
+		http.Redirect(w, r, "/loop", http.StatusFound)
+	})
+	if _, _, err := c.DownloadMedia(context.Background(), c.baseURL+"/loop", 100); err == nil {
+		t.Fatal("expected too many redirects error")
+	}
+	if n > maxRedirects+1 {
+		t.Fatalf("followed %d requests", n)
 	}
 }
