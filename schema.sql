@@ -1144,7 +1144,9 @@ VALUES
     ('notification.email.max_msg_retries', '3'::jsonb),
     ('notification.email.enabled', 'false'::jsonb),
     ('notification.push.vapid_public_key', '""'::jsonb),
-    ('notification.push.vapid_private_key', '""'::jsonb),
+    ('notification.push.vapid_private_key', '""'::jsonb);
+
+INSERT INTO settings (key, value) VALUES
     ('instagram.app_id', '""'::jsonb),
     ('instagram.app_secret', '""'::jsonb),
     ('instagram.webhook_verify_token', '""'::jsonb);
