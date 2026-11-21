@@ -152,17 +152,15 @@ func splitInstagramText(text string, max int) []string {
 		for cut > 0 && !utf8.RuneStart(text[cut]) {
 			cut--
 		}
-		at := cut
-		for at > 0 && !unicode.IsSpace(rune(text[at])) {
-			at--
-		}
-		if at == 0 {
+		at := strings.LastIndexFunc(text[:cut], unicode.IsSpace)
+		if at <= 0 {
 			parts = append(parts, text[:cut])
 			text = text[cut:]
 			continue
 		}
-		parts = append(parts, strings.TrimRight(text[:at], " \t\r\n"))
-		text = strings.TrimLeft(text[at+1:], " \t\r\n")
+		_, width := utf8.DecodeRuneInString(text[at:])
+		parts = append(parts, strings.TrimRightFunc(text[:at], unicode.IsSpace))
+		text = strings.TrimLeftFunc(text[at+width:], unicode.IsSpace)
 	}
 	return append(parts, text)
 }

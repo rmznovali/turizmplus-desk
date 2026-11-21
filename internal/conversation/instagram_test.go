@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/abhinavxd/libredesk/internal/automation"
@@ -382,5 +383,45 @@ func TestInstagramSeenTarget(t *testing.T) {
 	inboxID, igsid, err = m.InstagramSeenTarget(conv.UUID, agent, "")
 	if err != nil || inboxID != 0 || igsid != "" {
 		t.Fatalf("after seen: %d %q %v", inboxID, igsid, err)
+	}
+}
+
+func TestSplitInstagramTextKeepsRunesWhole(t *testing.T) {
+	for name, word := range map[string]string{
+		"cyrillic":  "хорошо ",
+		"cyrillic2": "Рим ",
+		"french":    "très là ",
+		"polish":    "mają się ",
+		"nbsp":      "a\u00a0b\u00a0",
+		"emoji":     "ok\U0001F605 ",
+	} {
+		for prefix := 0; prefix <= 12; prefix++ {
+			text := strings.Repeat("x", prefix) + " " + strings.Repeat(word, 600)
+			parts := splitInstagramText(text, 1000)
+			for _, p := range parts {
+				if !utf8.ValidString(p) || len(p) > 1000 || p == "" {
+					t.Fatalf("%s/%d: bad part (%d bytes, valid=%v)", name, prefix, len(p), utf8.ValidString(p))
+				}
+			}
+			squash := func(s string) string { return strings.Join(strings.FieldsFunc(s, unicode.IsSpace), "") }
+			if squash(strings.Join(parts, " ")) != squash(text) {
+				t.Fatalf("%s/%d: parts do not rejoin to the text", name, prefix)
+			}
+		}
+	}
+}
+
+func TestQueueInstagramReplyIsAllOrNothing(t *testing.T) {
+	m, db, conv := newInstagramReplyTest(t)
+	db.MustExec(`CREATE FUNCTION ig_fail_part() RETURNS trigger AS $$ BEGIN IF NEW.content LIKE 'FAILME%' THEN RAISE EXCEPTION 'forced'; END IF; RETURN NEW; END $$ LANGUAGE plpgsql`)
+	db.MustExec(`CREATE TRIGGER ig_fail_part BEFORE INSERT ON conversation_messages FOR EACH ROW EXECUTE FUNCTION ig_fail_part()`)
+	text := strings.Repeat("a", 990) + " FAILME" + strings.Repeat("b", 1100)
+	if _, err := queueIG(m, conv, nil, text); err == nil {
+		t.Fatal("expected an error")
+	}
+	var n int
+	db.Get(&n, `SELECT COUNT(*) FROM conversation_messages WHERE conversation_id = $1 AND type = 'outgoing'`, conv.ID)
+	if n != 0 {
+		t.Fatalf("%d rows queued", n)
 	}
 }
