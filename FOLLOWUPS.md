@@ -26,4 +26,4 @@ Open items from the rename to TurizmPlus Desk (2026-11-21).
 
 ## Live server (2026-12-26)
 
-- **Backups:** desk.turizmplus.com has no automatic database backup yet. Set one up in Dokploy (service `desk`, Backups tab) before real guests use it. The uploads volume needs one too.
+- **Test a restore:** daily backups run (database 01:00 UTC, uploads 01:15 UTC, last 14 kept, Cloudflare R2 bucket `desk-backups`), but nobody has restored one yet. A restore also needs the same `ENCRYPTION_KEY`, which is not in the backup.
