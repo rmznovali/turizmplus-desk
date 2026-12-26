@@ -7,8 +7,8 @@
       :class="isOutgoing ? 'lg:pr-10' : 'lg:pl-10'"
     >
       <Avatar class="w-7 h-7 text-xs lg:hidden" :class="{ 'order-last': isOutgoing }">
-        <AvatarFallback v-if="isInstagramAppReply">
-          <InstagramIcon class="size-4" />
+        <AvatarFallback v-if="phoneAppReply">
+          <component :is="phoneAppReply.icon" class="size-4" />
         </AvatarFallback>
         <template v-else>
           <AvatarImage :src="getAvatar" />
@@ -17,8 +17,8 @@
           </AvatarFallback>
         </template>
       </Avatar>
-      <p v-if="isInstagramAppReply" class="text-muted-foreground text-sm font-medium">
-        {{ t('conversation.instagram.sentFromApp') }}
+      <p v-if="phoneAppReply" class="text-muted-foreground text-sm font-medium">
+        {{ phoneAppReply.label }}
       </p>
       <router-link
         v-else-if="!isOutgoing"
@@ -54,8 +54,8 @@
         aria-hidden="true"
       >
         <Avatar v-if="!groupWithPrev" class="size-8">
-          <AvatarFallback v-if="isInstagramAppReply">
-            <InstagramIcon class="size-4" />
+          <AvatarFallback v-if="phoneAppReply">
+            <component :is="phoneAppReply.icon" class="size-4" />
           </AvatarFallback>
           <template v-else>
             <AvatarImage :src="getAvatar" />
@@ -348,6 +348,7 @@ import { Avatar, AvatarFallback, AvatarImage } from '@shared-ui/components/ui/av
 import { Letter } from 'vue-letter'
 import { allowedCssProperties } from 'lettersanitizer'
 import InstagramIcon from '@main/components/icons/InstagramIcon.vue'
+import WhatsAppIcon from '@main/components/icons/WhatsAppIcon.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
 import EmailFrame from '@shared-ui/components/EmailFrame.vue'
 import BubbleAttachmentPreview from '@main/features/conversation/message/attachment/BubbleAttachmentPreview.vue'
@@ -421,7 +422,17 @@ const deleteNote = () => {
 }
 
 const isSystemUser = computed(() => props.message.author?.email === 'System')
-const isInstagramAppReply = computed(() => !!props.message.meta?.instagram_app_reply)
+// Set when staff sent this message from the channel's own phone app.
+const phoneAppReply = computed(() => {
+  const meta = props.message.meta
+  if (meta?.instagram_app_reply) {
+    return { icon: InstagramIcon, label: t('conversation.instagram.sentFromApp') }
+  }
+  if (meta?.whatsapp_app_reply) {
+    return { icon: WhatsAppIcon, label: t('conversation.whatsapp.sentFromApp') }
+  }
+  return null
+})
 const isAIAssistant = computed(() => props.message.author?.type === 'ai_assistant')
 const canManageUsers = computed(
   () => !isSystemUser.value && !isAIAssistant.value && userStore.can('users:manage')

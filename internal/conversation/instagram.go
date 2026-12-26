@@ -14,6 +14,7 @@ import (
 
 	"github.com/abhinavxd/libredesk/internal/conversation/models"
 	"github.com/abhinavxd/libredesk/internal/envelope"
+	"github.com/abhinavxd/libredesk/internal/inbox"
 	"github.com/abhinavxd/libredesk/internal/inbox/channel/instagram"
 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
 	mmodels "github.com/abhinavxd/libredesk/internal/media/models"
@@ -35,15 +36,18 @@ const instagramProviderStatusRead = "read"
 // instagramReplyGroupKey ties the messages of one split reply together, so a failed part can fail the parts after it.
 const instagramReplyGroupKey = "instagram_reply_group"
 
-// InstagramAppReplyMetaKey marks an outgoing message that staff sent from the Instagram phone app.
-const InstagramAppReplyMetaKey = "instagram_app_reply"
+// These keys mark an outgoing message that staff sent from the channel's own phone app.
+const (
+	InstagramAppReplyMetaKey = "instagram_app_reply"
+	WhatsAppAppReplyMetaKey  = "whatsapp_app_reply"
+)
 
-// instagramReplyAfterRead is a test seam, run once RecordInstagramAppReply holds the conversation lock.
-var instagramReplyAfterRead atomic.Pointer[func()]
+// appReplyAfterRead is a test seam, run once RecordAppReply holds the conversation lock.
+var appReplyAfterRead atomic.Pointer[func()]
 
-// RecordInstagramAppReply stores a reply sent from the Instagram phone app as a sent team reply. It never enters the send queue.
-// sentAt is when Instagram says the reply was sent: a reply stored after a retry keeps its place in the thread. Zero means now.
-func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) (models.Message, error) {
+// RecordAppReply stores a reply sent from the Instagram or WhatsApp Business phone app as a sent team reply. It never enters the send queue.
+// sentAt is when the provider says the reply was sent: a reply stored after a retry keeps its place in the thread. Zero means now.
+func (m *Manager) RecordAppReply(msg models.Message, sentAt time.Time) (models.Message, error) {
 	systemUser, err := m.userStore.GetSystemUser()
 	if err != nil {
 		return models.Message{}, err
@@ -52,7 +56,11 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 	msg.SenderType = models.SenderTypeAgent
 	msg.SenderID = systemUser.ID
 	msg.Status = models.MessageStatusSent
-	msg.Meta = json.RawMessage(`{"` + InstagramAppReplyMetaKey + `":true}`)
+	metaKey := InstagramAppReplyMetaKey
+	if msg.Channel == inbox.ChannelWhatsApp {
+		metaKey = WhatsAppAppReplyMetaKey
+	}
+	msg.Meta = json.RawMessage(`{"` + metaKey + `":true}`)
 
 	if err := m.uploadMessageAttachments(&msg); err != nil {
 		return models.Message{}, err
@@ -69,10 +77,10 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 		LastInbound   sql.NullTime `db:"last_inbound_at"`
 	}
 	if err := tx.Stmtx(m.q.LockConversationForAppReply).Get(&latest, msg.ConversationID); err != nil {
-		m.lo.Error("error reading the conversation before an instagram app reply", "conversation_id", msg.ConversationID, "error", err)
+		m.lo.Error("error reading the conversation before a phone app reply", "conversation_id", msg.ConversationID, "error", err)
 		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
-	if hook := instagramReplyAfterRead.Load(); hook != nil {
+	if hook := appReplyAfterRead.Load(); hook != nil {
 		(*hook)()
 	}
 	inlineUUIDs, err := m.InsertMessageTx(tx, &msg)
@@ -82,7 +90,7 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 	answersLatest, skipLastMessage := true, false
 	if !sentAt.IsZero() {
 		if _, err := tx.Exec(`UPDATE conversation_messages SET created_at = $1 WHERE id = $2`, sentAt, msg.ID); err != nil {
-			m.lo.Error("error setting the time of an instagram app reply", "message_id", msg.ID, "error", err)
+			m.lo.Error("error setting the time of a phone app reply", "message_id", msg.ID, "error", err)
 			return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 		}
 		msg.CreatedAt = sentAt
@@ -92,7 +100,7 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 		answersLatest = !latest.LastInbound.Valid || !sentAt.Before(latest.LastInbound.Time)
 	}
 	// Decided and saved under the row lock, so no guest message can be overwritten as the last one.
-	lastMessage := m.instagramLastMessageText(&msg, inlineUUIDs)
+	lastMessage := m.appReplyLastMessageText(&msg, inlineUUIDs)
 	if !skipLastMessage {
 		if _, err := tx.Stmtx(m.q.UpdateConversationLastMessage).Exec(msg.ConversationID, msg.ConversationUUID, lastMessage, msg.SenderType, msg.CreatedAt, msg.Type, msg.Private, msg.SenderID); err != nil {
 			m.lo.Error("error updating conversation last message", "error", err)
@@ -103,15 +111,15 @@ func (m *Manager) RecordInstagramAppReply(msg models.Message, sentAt time.Time) 
 		m.lo.Error("error committing message insert transaction", "error", err)
 		return models.Message{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
-	m.afterInstagramAppReplyInsert(&msg, inlineUUIDs, lastMessage)
+	m.afterAppReplyInsert(&msg, inlineUUIDs, lastMessage)
 	if answersLatest {
 		m.recordAgentReply(msg)
 	}
 	return msg, nil
 }
 
-// instagramLastMessageText is the list preview of a message, as AfterMessageInsert builds it.
-func (m *Manager) instagramLastMessageText(message *models.Message, inlineUUIDs []string) string {
+// appReplyLastMessageText is the list preview of a message, as AfterMessageInsert builds it.
+func (m *Manager) appReplyLastMessageText(message *models.Message, inlineUUIDs []string) string {
 	lastMessage := message.TextContent
 	if strings.TrimSpace(lastMessage) == "" {
 		switch {
@@ -124,9 +132,9 @@ func (m *Manager) instagramLastMessageText(message *models.Message, inlineUUIDs 
 	return lastMessage
 }
 
-// afterInstagramAppReplyInsert is AfterMessageInsert for a phone reply without the last-message update, which RecordInstagramAppReply already did under the row lock.
+// afterAppReplyInsert is AfterMessageInsert for a phone reply without the last-message update, which RecordAppReply already did under the row lock.
 // It repeats AfterMessageInsert's other steps because upstream's always overwrites the last message.
-func (m *Manager) afterInstagramAppReplyInsert(message *models.Message, inlineUUIDs []string, lastMessage string) {
+func (m *Manager) afterAppReplyInsert(message *models.Message, inlineUUIDs []string, lastMessage string) {
 	m.addConversationParticipant(message.SenderID, message.ConversationUUID)
 
 	var convItem *models.ConversationListItem
@@ -145,8 +153,8 @@ func (m *Manager) afterInstagramAppReplyInsert(message *models.Message, inlineUU
 	m.webhookStore.TriggerEvent(wmodels.EventMessageCreated, message)
 }
 
-// RunInstagramNewConversationRules runs the new-conversation rules of a thread a phone-app reply already announced, so it is not announced twice.
-func (m *Manager) RunInstagramNewConversationRules(conversationUUID string) {
+// RunNewConversationRules runs the new-conversation rules of a thread a phone-app reply already announced, so it is not announced twice.
+func (m *Manager) RunNewConversationRules(conversationUUID string) {
 	conversation, err := m.GetConversation(0, conversationUUID, "")
 	if err != nil {
 		m.lo.Error("error fetching conversation for the new-conversation rules", "conversation_uuid", conversationUUID, "error", err)
@@ -164,14 +172,24 @@ func (m *Manager) ConversationHasMessages(conversationID int, incomingOnly bool)
 	return has, nil
 }
 
-// TriggerInstagramConversationCreated tells integrations about a conversation the phone-app echo started. No new-conversation rules run for it.
-func (m *Manager) TriggerInstagramConversationCreated(conversationUUID string) {
+// TriggerConversationCreated tells integrations about a conversation the phone-app echo started. No new-conversation rules run for it.
+func (m *Manager) TriggerConversationCreated(conversationUUID string) {
 	conversation, err := m.GetConversation(0, conversationUUID, "")
 	if err != nil {
 		m.lo.Error("error fetching conversation for the created webhook", "conversation_uuid", conversationUUID, "error", err)
 		return
 	}
 	m.webhookStore.TriggerEvent(wmodels.EventConversationCreated, conversation)
+}
+
+// AwaitsNewConversationRules reports whether staff started this thread from the WhatsApp phone app and the guest has not written yet.
+func (m *Manager) AwaitsNewConversationRules(conversationID int) (bool, error) {
+	var awaits bool
+	err := m.db.Get(&awaits, `SELECT COALESCE((
+		SELECT type = 'outgoing' AND COALESCE((meta->>'whatsapp_app_reply')::boolean, false) FROM conversation_messages
+		WHERE conversation_id = $1 AND type IN ('incoming', 'outgoing') AND private = false ORDER BY id LIMIT 1
+	), false) AND NOT EXISTS (SELECT 1 FROM conversation_messages WHERE conversation_id = $1 AND type = 'incoming')`, conversationID)
+	return awaits, err
 }
 
 // HasInFlightOutgoing reports whether a reply to this contact is queued but has no provider message id yet.

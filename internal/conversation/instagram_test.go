@@ -97,9 +97,9 @@ func insertOutgoing(t *testing.T, db *sqlx.DB, conv models.Conversation, status 
 	}
 }
 
-func TestRecordInstagramAppReplyCountsAsTeamReply(t *testing.T) {
+func TestRecordAppReplyCountsAsTeamReply(t *testing.T) {
 	m, db, conv := newInstagramConversationTest(t)
-	got, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Yes, it is free", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.1"), Channel: "instagram"}, time.Time{})
+	got, err := m.RecordAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Yes, it is free", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.1"), Channel: "instagram"}, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,10 +438,10 @@ func TestQueueInstagramReplyIsAllOrNothing(t *testing.T) {
 	}
 }
 
-func TestRecordInstagramAppReplyKeepsTheEventTime(t *testing.T) {
+func TestRecordAppReplyKeepsTheEventTime(t *testing.T) {
 	m, db, conv := newInstagramConversationTest(t)
 	sentAt := time.Now().Add(-30 * time.Minute).Truncate(time.Second)
-	got, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Late", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.late"), Channel: "instagram"}, sentAt)
+	got, err := m.RecordAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Late", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.late"), Channel: "instagram"}, sentAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -567,7 +567,7 @@ func TestLateInstagramAppReplyDoesNotAnswerANewerGuestMessage(t *testing.T) {
 		VALUES ('incoming', 'received', $1, 'Merhaba', 'Merhaba', $2, 'contact', false, 'text', 'mid.guest.new', '{}', $3)`, conv.ID, conv.ContactID, guestAt)
 	db.MustExec(`UPDATE conversations SET last_message_at = $2, last_inbound_at = $2, waiting_since = $2, last_message = 'Merhaba', last_message_sender = 'contact' WHERE id = $1`, conv.ID, guestAt)
 	sentAt := guestAt.Add(-30 * time.Minute)
-	got, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Late", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.late2"), Channel: "instagram"}, sentAt)
+	got, err := m.RecordAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Late", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.late2"), Channel: "instagram"}, sentAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -599,7 +599,7 @@ func TestInstagramAppReplyAnswersALateStoredGuestMessage(t *testing.T) {
 	db.MustExec(`INSERT INTO conversation_messages (type, status, conversation_id, content, text_content, sender_id, sender_type, private, content_type, source_id, meta)
 		VALUES ('incoming', 'received', $1, 'Merhaba', 'Merhaba', $2, 'contact', false, 'text', 'mid.guest.retry', '{}')`, conv.ID, conv.ContactID)
 	db.MustExec(`UPDATE conversations SET last_inbound_at = $2, waiting_since = $2 WHERE id = $1`, conv.ID, eventAt)
-	if _, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Yes", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.ans"), Channel: "instagram"}, eventAt.Add(5*time.Minute)); err != nil {
+	if _, err := m.RecordAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Yes", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.ans"), Channel: "instagram"}, eventAt.Add(5*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	var waiting sql.NullTime
@@ -629,9 +629,9 @@ func TestInstagramAppReplyCannotOverwriteAGuestMessageStoredMeanwhile(t *testing
 		// The guest insert has had time to run: with the row locked it waits, without a lock it is done.
 		time.Sleep(300 * time.Millisecond)
 	}
-	instagramReplyAfterRead.Store(&hook)
-	t.Cleanup(func() { instagramReplyAfterRead.Store(nil) })
-	_, replyErr := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Phone", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.meanwhile"), Channel: "instagram"}, time.Now().Add(-time.Minute))
+	appReplyAfterRead.Store(&hook)
+	t.Cleanup(func() { appReplyAfterRead.Store(nil) })
+	_, replyErr := m.RecordAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "Phone", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.meanwhile"), Channel: "instagram"}, time.Now().Add(-time.Minute))
 	// The guest goroutine must be finished before any failure ends the test.
 	if replyErr != nil {
 		<-guestDone
@@ -647,20 +647,22 @@ func TestInstagramAppReplyCannotOverwriteAGuestMessageStoredMeanwhile(t *testing
 	}
 }
 
-func TestNewMessageBroadcastFlagsInstagramAppReplies(t *testing.T) {
+func TestNewMessageBroadcastFlagsPhoneAppReplies(t *testing.T) {
 	conv := &models.ConversationListItem{}
-	app := &models.Message{Meta: json.RawMessage(`{"` + InstagramAppReplyMetaKey + `":true}`)}
-	normal := &models.Message{Meta: json.RawMessage(`{"echo_id":"e1"}`)}
-	if got := newMessageBroadcastData(app, conv, "x"); got["instagram_app_reply"] != true {
-		t.Fatalf("an app reply is not flagged: %v", got)
+	for _, key := range []string{InstagramAppReplyMetaKey, WhatsAppAppReplyMetaKey} {
+		app := &models.Message{Meta: json.RawMessage(`{"` + key + `":true}`)}
+		if got := newMessageBroadcastData(app, conv, "x"); got["phone_app_reply"] != true {
+			t.Fatalf("%s: an app reply is not flagged: %v", key, got)
+		}
 	}
+	normal := &models.Message{Meta: json.RawMessage(`{"echo_id":"e1"}`)}
 	got := newMessageBroadcastData(normal, conv, "x")
-	if _, ok := got["instagram_app_reply"]; ok || got["echo_id"] != "e1" {
+	if _, ok := got["phone_app_reply"]; ok || got["echo_id"] != "e1" {
 		t.Fatalf("a normal message must not carry the flag: %v", got)
 	}
 }
 
-func TestUnreadCountIgnoresInstagramAppReplies(t *testing.T) {
+func TestUnreadCountIgnoresPhoneAppReplies(t *testing.T) {
 	m, db, conv := newInstagramConversationTest(t)
 	m.settingsStore = stubSettingsStore{}
 	var agent int
@@ -674,8 +676,10 @@ func TestUnreadCountIgnoresInstagramAppReplies(t *testing.T) {
 		}
 		return items[0].UnreadMessageCount
 	}
-	if _, err := m.RecordInstagramAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "From the phone", ContentType: models.ContentTypeText, SourceID: null.StringFrom("mid.app.unread"), Channel: "instagram"}, time.Time{}); err != nil {
-		t.Fatal(err)
+	for _, channel := range []string{"instagram", "whatsapp"} {
+		if _, err := m.RecordAppReply(models.Message{ConversationID: conv.ID, ConversationUUID: conv.UUID, InboxID: conv.InboxID, Content: "From the phone", ContentType: models.ContentTypeText, SourceID: null.StringFrom(channel + ".app.unread"), Channel: channel}, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if n := unread(); n != 0 {
 		t.Fatalf("a phone reply counted as unread: %d", n)

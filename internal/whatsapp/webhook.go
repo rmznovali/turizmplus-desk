@@ -33,6 +33,7 @@ type WebhookValue struct {
 	Metadata                WebhookMetadata  `json:"metadata"`
 	Contacts                []WebhookContact `json:"contacts"`
 	Messages                []WebhookMessage `json:"messages"`
+	MessageEchoes           []WebhookMessage `json:"message_echoes"`
 	Statuses                []WebhookStatus  `json:"statuses"`
 	Event                   string           `json:"event"`
 	MessageTemplateID       any              `json:"message_template_id"`
@@ -62,9 +63,13 @@ type WebhookMessage struct {
 	From             string `json:"from"`
 	FromUserID       string `json:"from_user_id"`
 	FromParentUserID string `json:"from_parent_user_id"`
-	ID               string `json:"id"`
-	Timestamp        string `json:"timestamp"`
-	Type             string `json:"type"`
+	// To fields name the guest and are only set on message echoes.
+	To             string `json:"to"`
+	ToUserID       string `json:"to_user_id"`
+	ToParentUserID string `json:"to_parent_user_id"`
+	ID             string `json:"id"`
+	Timestamp      string `json:"timestamp"`
+	Type           string `json:"type"`
 
 	Text *struct {
 		Body string `json:"body"`
@@ -264,6 +269,26 @@ func (p *WebhookPayload) ExtractMessages() []ParsedMessage {
 		}
 	}
 	return out
+}
+
+// ExtractMessageEchoes returns messages staff sent from the WhatsApp Business phone app. The From fields hold the guest it was sent to.
+func (p *WebhookPayload) ExtractMessageEchoes() []ParsedMessage {
+	var echoes WebhookPayload
+	for _, e := range p.Entry {
+		for _, c := range e.Changes {
+			if c.Field != "smb_message_echoes" {
+				continue
+			}
+			c.Field = "messages"
+			c.Value.Messages = nil
+			for _, m := range c.Value.MessageEchoes {
+				m.From, m.FromUserID, m.FromParentUserID = m.To, m.ToUserID, m.ToParentUserID
+				c.Value.Messages = append(c.Value.Messages, m)
+			}
+			echoes.Entry = append(echoes.Entry, WebhookEntry{ID: e.ID, Changes: []WebhookChange{c}})
+		}
+	}
+	return echoes.ExtractMessages()
 }
 
 func (p *WebhookPayload) ExtractStatuses() []ParsedStatus {

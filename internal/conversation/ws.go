@@ -44,12 +44,12 @@ func newMessageBroadcastData(message *cmodels.Message, conv *cmodels.Conversatio
 	}
 
 	addMessageIdentity(data, message)
-	// The frontend must not count a reply sent from the Instagram phone app as unread.
+	// The frontend must not count a reply sent from a phone app as unread.
 	var meta map[string]any
 	if len(message.Meta) > 0 {
 		if err := json.Unmarshal(message.Meta, &meta); err == nil {
-			if app, ok := meta[InstagramAppReplyMetaKey].(bool); ok && app {
-				data["instagram_app_reply"] = true
+			if meta[InstagramAppReplyMetaKey] == true || meta[WhatsAppAppReplyMetaKey] == true {
+				data["phone_app_reply"] = true
 			}
 		}
 	}

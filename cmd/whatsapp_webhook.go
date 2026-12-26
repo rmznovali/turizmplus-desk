@@ -226,6 +226,13 @@ func processWhatsAppPayload(ctx context.Context, app *App, inboxID int, payload 
 	}
 	ingestMessages(messages[start:])
 
+	for _, echo := range payload.ExtractMessageEchoes() {
+		if err := ingestWhatsAppEcho(ctx, app, inboxID, echo); err != nil {
+			app.lo.Error("error ingesting whatsapp phone app reply", "inbox_id", inboxID, "wa_message_id", echo.ID, "error", err)
+			errs = append(errs, err)
+		}
+	}
+
 	templateUpdates := payload.ExtractTemplateStatusUpdates()
 	if app.whatsappTemplate != nil && len(templateUpdates) > 0 {
 		wabaInboxes, err := whatsAppInboxIDsByWABA(app)
@@ -375,6 +382,10 @@ func ingestWhatsAppMessage(ctx context.Context, app *App, inboxID int, m whatsap
 	} else if err != nil {
 		return fmt.Errorf("looking up conversation: %w", err)
 	}
+	rulesOnly, err := app.conversation.AwaitsNewConversationRules(conversationID)
+	if err != nil {
+		return fmt.Errorf("checking conversation messages: %w", err)
+	}
 
 	content, contentType := textPreview(m), cmodels.ContentTypeText
 
@@ -401,6 +412,9 @@ func ingestWhatsAppMessage(ctx context.Context, app *App, inboxID int, m whatsap
 
 	if _, err := app.conversation.ProcessIncomingWhatsAppMessage(msg, isNewConversation, m.Timestamp); err != nil {
 		return fmt.Errorf("processing whatsapp message: %w", err)
+	}
+	if rulesOnly {
+		app.conversation.RunNewConversationRules(conversationUUID)
 	}
 	return nil
 }

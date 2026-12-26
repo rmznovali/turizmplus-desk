@@ -93,6 +93,7 @@ SELECT
         )
         AND (meta IS NULL OR NOT COALESCE((meta->>'continuity_email')::boolean, false))
         AND NOT COALESCE((meta->>'instagram_app_reply')::boolean, false)
+        AND NOT COALESCE((meta->>'whatsapp_app_reply')::boolean, false)
         LIMIT 10
     ) t
     ) as unread_message_count,

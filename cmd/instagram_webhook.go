@@ -131,7 +131,7 @@ func ingestInstagramMessage(ctx context.Context, app *App, ev instagram.ParsedEv
 
 	content := instagramMessageContent(app, ev, results)
 
-	conversationID, conversationUUID, isNewConversation, rulesOnly, err := findOrCreateInstagramConversation(app, inbRec, contactID, content, true)
+	conversationID, conversationUUID, isNewConversation, rulesOnly, err := findOrCreatePhoneThread(app, inbRec, contactID, content, true)
 	if err != nil {
 		return err
 	}
@@ -161,7 +161,7 @@ func ingestInstagramMessage(ctx context.Context, app *App, ev instagram.ParsedEv
 		return fmt.Errorf("processing instagram message: %w", err)
 	}
 	if rulesOnly {
-		app.conversation.RunInstagramNewConversationRules(conversationUUID)
+		app.conversation.RunNewConversationRules(conversationUUID)
 	}
 	return nil
 }
@@ -241,13 +241,13 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 
 	content := instagramMessageContent(app, ev, results)
 
-	conversationID, conversationUUID, isNewConversation, _, err := findOrCreateInstagramConversation(app, inbRec, contactID, content, false)
+	conversationID, conversationUUID, isNewConversation, _, err := findOrCreatePhoneThread(app, inbRec, contactID, content, false)
 	if err != nil {
 		return err
 	}
 	attachments := instagramAttachments(results)
 
-	if _, err := app.conversation.RecordInstagramAppReply(cmodels.Message{
+	if _, err := app.conversation.RecordAppReply(cmodels.Message{
 		Channel:          instagramChannel.ChannelInstagram,
 		ConversationID:   conversationID,
 		ConversationUUID: conversationUUID,
@@ -261,15 +261,15 @@ func ingestInstagramEcho(ctx context.Context, app *App, ev instagram.ParsedEvent
 	}
 	// A thread started from the phone app is a new conversation like any other: integrations hear about it, but no new-conversation rules run.
 	if isNewConversation {
-		app.conversation.TriggerInstagramConversationCreated(conversationUUID)
+		app.conversation.TriggerConversationCreated(conversationUUID)
 	}
 	return nil
 }
 
-// findOrCreateInstagramConversation returns the conversation a message belongs in: the open one, a recently resolved one the insert reopens, or a new one.
+// findOrCreatePhoneThread returns the conversation a message belongs in: the open one, a recently resolved one the insert reopens, or a new one.
 // isNew means the thread is not announced yet (new, or left empty by an attempt whose insert failed): the message insert announces it and runs the new-conversation rules.
 // rulesOnly is for a guest message in a thread a phone reply already announced: it has no guest message yet, so only the rules still have to run.
-func findOrCreateInstagramConversation(app *App, inbRec imodels.Inbox, contactID int, content string, forGuest bool) (int, string, bool, bool, error) {
+func findOrCreatePhoneThread(app *App, inbRec imodels.Inbox, contactID int, content string, forGuest bool) (int, string, bool, bool, error) {
 	inboxID := inbRec.ID
 	id, uuid, err := app.conversation.GetLatestOpenConversationForContact(contactID, inboxID)
 	if errors.Is(err, sql.ErrNoRows) && inbRec.ReopenWindowHours > 0 {

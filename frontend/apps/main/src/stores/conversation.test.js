@@ -1095,7 +1095,7 @@ describe('instagram phone-app replies', () => {
         ...reply, type: 'outgoing', sender_type: 'agent', sender_id: 99, conversation_uuid: 'conversation-a', ...extra
       }
     }) })
-    push({ instagram_app_reply: true })
+    push({ phone_app_reply: true })
     expect(store.conversations.data[0].unread_message_count).toBe(2)
     push({})
     expect(store.conversations.data[0].unread_message_count).toBe(3)
