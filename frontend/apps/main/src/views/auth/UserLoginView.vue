@@ -8,8 +8,9 @@
     >
       <CardContent class="p-6 space-y-5">
         <div class="space-y-1 text-center">
-          <CardTitle class="ui-display-heading">
-            {{ appSettingsStore.public_config?.['app.site_name'] || 'TurizmPlus Desk' }}
+          <CardTitle>
+            <img src="/images/logo.png" :alt="siteName" class="mx-auto w-48 dark:hidden" />
+            <img src="/images/logo-light.svg" :alt="siteName" class="mx-auto hidden w-48 dark:block" />
           </CardTitle>
           <p class="text-sm text-muted-foreground">{{ t('auth.signIn') }}</p>
         </div>
@@ -299,6 +300,10 @@ const cancelTwoFactor = async () => {
 const enabledOIDCProviders = computed(() => {
   return oidcProviders.value.filter((provider) => !provider.disabled)
 })
+
+const siteName = computed(
+  () => appSettingsStore.public_config?.['app.site_name'] || 'TurizmPlus Desk'
+)
 
 const localLoginEnabled = computed(
   () => appSettingsStore.public_config?.['auth.local_login_enabled'] !== false

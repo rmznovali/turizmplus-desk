@@ -34,7 +34,7 @@ describe('Login Component', () => {
     })
 
     it('should display login form', () => {
-        cy.contains('h3', 'libredesk').should('be.visible')
+        cy.get('h3 img[alt="libredesk"]').filter(':visible').should('have.length', 1)
         cy.contains('p', 'Sign in to your account').should('be.visible')
         cy.get('#email').should('be.visible')
         cy.get('#password').should('be.visible')
