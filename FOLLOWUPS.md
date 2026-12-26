@@ -27,4 +27,3 @@ Open items from the rename to TurizmPlus Desk (2026-11-21).
 ## Live server (2026-12-26)
 
 - **Backups:** desk.turizmplus.com has no automatic database backup yet. Set one up in Dokploy (service `desk`, Backups tab) before real guests use it. The uploads volume needs one too.
-- **Close the direct way in:** someone who connects straight to the server's IP can still reach the Desk and fake `CF-Connecting-IP`, which gets around the login limit. Tried a Traefik rule that lets in only Cloudflare's addresses: it also blocked normal visits (403), because Traefik does not see Cloudflare's real address on this server. Likely fix: a Cloudflare Tunnel for the Desk, then remove its domain from Dokploy.

@@ -1,5 +1,7 @@
-# TurizmPlus Desk on Dokploy. Set the three secrets in the service's Environment tab:
-# DB_PASSWORD, ENCRYPTION_KEY (32 characters) and SYSTEM_USER_PASSWORD (first login).
+# TurizmPlus Desk on Dokploy. Set the four secrets in the service's Environment tab:
+# DB_PASSWORD, ENCRYPTION_KEY (32 characters), SYSTEM_USER_PASSWORD (first login)
+# and TUNNEL_TOKEN (Cloudflare Tunnel, forwards to http://app:9000).
+# Do not add a domain in Dokploy: visitors must come only through the tunnel.
 services:
   app:
     build:
@@ -24,6 +26,13 @@ services:
     volumes:
       - uploads:/libredesk/uploads
     command: [sh, -c, "./libredesk --install --idempotent-install --yes && ./libredesk --upgrade --yes && exec ./libredesk"]
+
+  tunnel:
+    image: cloudflare/cloudflared:2026.12.2
+    restart: unless-stopped
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:?}
 
   desk-db:
     image: postgres:17-alpine
