@@ -27,3 +27,8 @@ Open items from the rename to TurizmPlus Desk (2026-11-21).
 ## Live server (2026-12-26)
 
 - **Test restoring uploads:** the database backup was restored and signed in to on 2026-12-26. The uploads backup was still empty then, so try that one once guests have sent files. A restore also needs the live `ENCRYPTION_KEY`, which is not in the backup.
+
+## Selling to more companies (2026-12-26)
+
+- **Decided: one Desk per company.** Libredesk holds one company per install, and customers must never share contacts or settings. So each one gets its own Dokploy project, address, database, four secrets, tunnel and backup storage. No multi-tenant rebuild.
+- **New customer checklist:** write it once Myvillacity runs on a real WhatsApp number, then use it for Islamlar Villas.
