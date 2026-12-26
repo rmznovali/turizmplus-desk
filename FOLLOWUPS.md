@@ -23,3 +23,7 @@ Open items from the rename to TurizmPlus Desk (2026-11-21).
 - **Old WhatsApp chats:** past chats from the phone or Kommo are not imported (Meta's `history` webhook is not handled).
 - **Edits and deletes made in the phone app** are not shown in the Desk.
 - **Libredesk update:** we are on v2.11.0-rc.4, a test release. Take the final v2.11.0 when it is out; it also brings newer frontend packages.
+
+## Live server (2026-12-26)
+
+- **Backups:** desk.turizmplus.com has no automatic database backup yet. Set one up in Dokploy (service `desk`, Backups tab) before real guests use it. The uploads volume needs one too.

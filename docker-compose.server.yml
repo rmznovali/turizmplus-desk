@@ -10,8 +10,8 @@ services:
       LIBREDESK_APP__ENV: prod
       LIBREDESK_APP__LOG_LEVEL: info
       LIBREDESK_APP__ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
-      # Dokploy's proxy sets this header itself, so visitors cannot fake it.
-      LIBREDESK_APP__SERVER__CLIENT_IP_HEADER: X-Real-IP
+      # The address goes through Cloudflare, which puts the visitor's IP in this header.
+      LIBREDESK_APP__SERVER__CLIENT_IP_HEADER: CF-Connecting-IP
       LIBREDESK_DB__HOST: desk-db
       LIBREDESK_DB__PASSWORD: ${DB_PASSWORD:?}
       LIBREDESK_REDIS__ADDRESS: desk-redis:6379
