@@ -1,0 +1,52 @@
+# TurizmPlus Desk on Dokploy. Set the three secrets in the service's Environment tab:
+# DB_PASSWORD, ENCRYPTION_KEY (32 characters) and SYSTEM_USER_PASSWORD (first login).
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    restart: unless-stopped
+    environment:
+      LIBREDESK_APP__ENV: prod
+      LIBREDESK_APP__LOG_LEVEL: info
+      LIBREDESK_APP__ENCRYPTION_KEY: ${ENCRYPTION_KEY:?}
+      # Dokploy's proxy sets this header itself, so visitors cannot fake it.
+      LIBREDESK_APP__SERVER__CLIENT_IP_HEADER: X-Real-IP
+      LIBREDESK_DB__HOST: desk-db
+      LIBREDESK_DB__PASSWORD: ${DB_PASSWORD:?}
+      LIBREDESK_REDIS__ADDRESS: desk-redis:6379
+      LIBREDESK_SYSTEM_USER_PASSWORD: ${SYSTEM_USER_PASSWORD:?}
+    depends_on:
+      desk-db:
+        condition: service_healthy
+      desk-redis:
+        condition: service_started
+    volumes:
+      - uploads:/libredesk/uploads
+    command: [sh, -c, "./libredesk --install --idempotent-install --yes && ./libredesk --upgrade --yes && exec ./libredesk"]
+
+  desk-db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: libredesk
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?}
+      POSTGRES_DB: libredesk
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U libredesk -d libredesk"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+
+  desk-redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis-data:/data
+
+volumes:
+  uploads:
+  postgres-data:
+  redis-data:

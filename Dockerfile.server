@@ -1,0 +1,15 @@
+# Builds this repository from source. Used by docker-compose.server.yml.
+FROM golang:1.27-alpine AS build
+RUN apk --no-cache add git make nodejs npm && npm install -g pnpm@11.28.8
+ENV CI=true CYPRESS_INSTALL_BINARY=0
+WORKDIR /src
+COPY . .
+RUN make build LIBREDESK_VERSION=v2.11.0-rc.4
+
+FROM alpine:3.24
+RUN apk --no-cache add ca-certificates tzdata
+WORKDIR /libredesk
+COPY --from=build /src/libredesk .
+COPY config.sample.toml config.toml
+EXPOSE 9000
+CMD ["./libredesk"]
