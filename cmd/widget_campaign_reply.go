@@ -17,10 +17,7 @@ func handleWidgetCampaignReply(r *fastglue.Request, req chatInitReq, inbox imode
 	}
 	unlock := app.proactive.Lock()
 	defer unlock()
-	contact, err := widgetContact(r)
-	if err != nil {
-		return sendErrorEnvelope(r, err)
-	}
+	contact := widgetContact(r)
 	delivery, err := app.proactive.Get(req.DeliveryID, inbox.ID, req.BrowserKey, contact.ID)
 	if err != nil {
 		return sendErrorEnvelope(r, err)
@@ -50,11 +47,10 @@ func handleWidgetCampaignReply(r *fastglue.Request, req chatInitReq, inbox imode
 			if contact.Type != "visitor" {
 				return sendErrorEnvelope(r, envelope.NewError(envelope.PermissionError, app.i18n.T("widget.conversationNotPermitted"), nil))
 			}
-			sessionToken, err = generateSessionToken(app, contact.ID, inbox.ID, true, "", defaultSessionTTL)
+			sessionToken, err = generateSessionToken(app, contact.ID, inbox, "" /** externalUserID **/, defaultSessionTTL)
 			if err != nil {
 				return sendErrorEnvelope(r, err)
 			}
-			visitor = true
 		}
 		if err := canReply(r, conversation); err != nil {
 			return sendErrorEnvelope(r, err)
@@ -64,17 +60,17 @@ func handleWidgetCampaignReply(r *fastglue.Request, req chatInitReq, inbox imode
 			return sendErrorEnvelope(r, envelope.NewError(envelope.GeneralError, app.i18n.T("globals.messages.errorSendingMessage"), nil))
 		}
 	} else {
+		// A rejected reply must not create or change a contact. Anonymous visitors have contact ID 0 here.
+		if err := checkConversationPermissions(app, config, visitor, contact.ID, inbox.ID); err != nil {
+			return sendErrorEnvelope(r, err)
+		}
 		if contact.ID == 0 {
 			contact, sessionToken, attrs, err = createVisitorContact(app, req.FormData, config, inbox)
 			if err != nil {
 				return sendErrorEnvelope(r, err)
 			}
-			visitor = true
 		} else {
-			attrs = saveContactAttrsAndCollectConvoAttrs(app, contact.ID, nil, req.FormData, config)
-		}
-		if err := checkConversationPermissions(app, config, visitor, contact.ID, inbox.ID); err != nil {
-			return sendErrorEnvelope(r, err)
+			attrs = saveContactAttrsAndCollectConvoAttrs(app, contact.ID, req.FormData, config)
 		}
 		meta := map[string]any{"ip": httputil.ClientIP(r.RequestCtx, app.clientIPHeader), "user_agent": string(r.RequestCtx.Request.Header.Peek("User-Agent")), "campaign_id": delivery.CampaignID}
 		reply, err := app.conversation.CreateProactiveConversation(delivery, contact.ID, req.Message, attrs, meta, maxChatConversationsPerContact, chatConversationRateLimitWindow)

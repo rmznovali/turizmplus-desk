@@ -73,6 +73,8 @@ onMounted(async () => {
       msg = t('admin.inbox.instagram.error.accountMismatch')
     } else if (errorCode === 'instagram_subscribe_failed') {
       msg = t('admin.inbox.instagram.error.subscribeFailed')
+    } else if (errorCode === 'reconnect_not_supported') {
+      msg = t('admin.inbox.oauth.appOnly.reconnectNotSupported')
     } else {
       msg = t('toast.errorConnectingInbox')
     }

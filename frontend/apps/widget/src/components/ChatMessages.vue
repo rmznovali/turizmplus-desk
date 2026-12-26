@@ -76,6 +76,12 @@
                 v-else-if="message.meta?.ai_article_ids?.length"
                 :html="message.content"
               />
+              <EmailFrame
+                v-else-if="message.author.type === 'contact' || message.author.type === 'visitor'"
+                :html="message.content"
+                :hide-quotes="!isQuotedTextVisible(message.uuid)"
+                :dark="widgetStore.isDark"
+              />
               <Letter
                 v-else
                 :html="message.content"
@@ -107,7 +113,7 @@
               <MessageAttachment class="mt-1" :attachments="message.attachments" />
 
               <PreChatForm
-                v-if="message.uuid === pendingHandoffMessageUUID"
+                v-if="message.uuid === chatStore.pendingHandoffMessageUUID"
                 handoff-mode
                 :is-submitting="props.handoffFormSubmitting"
                 class="mt-3 border-t border-border pt-3"
@@ -183,6 +189,7 @@ import { useRelativeTime } from '@widget/composables/useRelativeTime.js'
 import { useI18n } from 'vue-i18n'
 import { Letter } from 'vue-letter'
 import { allowedCssProperties } from 'lettersanitizer'
+import EmailFrame from '@shared-ui/components/EmailFrame.vue'
 import ScrollToBottomButton from '@shared-ui/components/ScrollToBottomButton'
 import ChatIntro from './ChatIntro.vue'
 import ProactiveMessage from './ProactiveMessage.vue'
@@ -263,10 +270,6 @@ const suggestedReplyMessageUUID = computed(() => {
     return lastMessage.uuid
   }
   return ''
-})
-const pendingHandoffMessageUUID = computed(() => {
-  const lastMessage = chatStore.getCurrentConversationLastMessage
-  return lastMessage?.meta?.handoff_form_pending ? lastMessage.uuid : ''
 })
 
 const getMessageTime = (timestamp) => {

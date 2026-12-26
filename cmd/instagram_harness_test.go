@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	activitylog "github.com/abhinavxd/libredesk/internal/activity_log"
 	"github.com/abhinavxd/libredesk/internal/automation"
 	"github.com/abhinavxd/libredesk/internal/conversation"
 	"github.com/abhinavxd/libredesk/internal/instagram"
@@ -168,6 +169,9 @@ func (w *recordingWebhook) TriggerEvent(e wmodels.WebhookEvent, _ any) {
 	w.events = append(w.events, e)
 	w.mu.Unlock()
 }
+
+func (w *recordingWebhook) HasSubscribers(wmodels.WebhookEvent) bool { return true }
+
 func (w *recordingWebhook) TriggerWebhook(int, wmodels.WebhookEvent, any) {}
 
 func (w *recordingWebhook) count(e wmodels.WebhookEvent) int {
@@ -223,12 +227,16 @@ func withInstagramIngest(t *testing.T, app *App, db *sqlx.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	app.activityLog, err = activitylog.New(activitylog.Opts{DB: db, Lo: app.lo, I18n: app.i18n})
+	if err != nil {
+		t.Fatal(err)
+	}
 	engine, err := automation.New(automation.Opts{DB: db, Lo: app.lo, I18n: app.i18n})
 	if err != nil {
 		t.Fatal(err)
 	}
 	app.automation = engine
-	tpls, err := template.New(app.lo, db, htmltemplate.New("web"), htmltemplate.New("email"), nil, app.i18n)
+	tpls, err := template.New(app.lo, db, htmltemplate.New("web"), htmltemplate.New("email"), nil, app.i18n, "")
 	if err != nil {
 		t.Fatal(err)
 	}

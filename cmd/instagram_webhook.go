@@ -19,7 +19,6 @@ import (
 	imodels "github.com/abhinavxd/libredesk/internal/inbox/models"
 	"github.com/abhinavxd/libredesk/internal/instagram"
 	"github.com/abhinavxd/libredesk/internal/streamqueue"
-	umodels "github.com/abhinavxd/libredesk/internal/user/models"
 	"github.com/valyala/fasthttp"
 	"github.com/volatiletech/null/v9"
 	"github.com/zerodha/fastglue"
@@ -426,12 +425,7 @@ func upsertInstagramContact(ctx context.Context, app *App, cfg instagramChannel.
 	if name == "" && profile.Username != "" {
 		first, last = "@"+profile.Username, ""
 	}
-	contact := umodels.User{
-		Type:      umodels.UserTypeContact,
-		FirstName: first,
-		LastName:  last,
-	}
-	return app.user.UpsertContactByChannelIdentity(instagramChannel.ChannelInstagram, igsid, &contact)
+	return app.user.UpsertContactByChannelIdentity(instagramChannel.ChannelInstagram, igsid, first, last, time.Time{} /** validFrom **/)
 }
 
 // fetchInstagramMedia downloads a copy of every media item. A permanent failure leaves Attachment nil so a placeholder is stored. Any other failure propagates for a queue retry.

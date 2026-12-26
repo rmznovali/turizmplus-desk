@@ -226,7 +226,7 @@ func (m *Manager) prepareInstagramOutbound(inboxRecord imodels.Inbox, conversati
 	if conv.InboxID != inboxRecord.ID {
 		return nil, envelope.NewError(envelope.InputError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
-	igsid, err := m.userStore.GetChannelIdentity(conv.ContactID, instagram.ChannelInstagram)
+	igsid, err := m.instagramGuestID(conv.ContactID)
 	if err != nil {
 		return nil, err
 	}
@@ -342,6 +342,20 @@ func (m *Manager) sendInstagramCSAT(actorUserID int, conversation models.Convers
 	return nil
 }
 
+// instagramGuestID returns the contact's Instagram-scoped ID, or "" when none is linked.
+func (m *Manager) instagramGuestID(contactID int) (string, error) {
+	identities, err := m.userStore.GetChannelIdentities(contactID)
+	if err != nil {
+		return "", err
+	}
+	for _, identity := range identities {
+		if identity.Channel == instagram.ChannelInstagram {
+			return identity.Identifier, nil
+		}
+	}
+	return "", nil
+}
+
 // InstagramSeenTarget returns the inbox ID and guest IGSID of the latest unseen inbound message, or zero values when there is none.
 func (m *Manager) InstagramSeenTarget(uuid string, userID int, messageUUID string) (int, string, error) {
 	var row struct {
@@ -354,7 +368,7 @@ func (m *Manager) InstagramSeenTarget(uuid string, userID int, messageUUID strin
 		}
 		return 0, "", err
 	}
-	igsid, err := m.userStore.GetChannelIdentity(row.ContactID, instagram.ChannelInstagram)
+	igsid, err := m.instagramGuestID(row.ContactID)
 	if err != nil {
 		return 0, "", err
 	}

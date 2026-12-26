@@ -132,13 +132,23 @@
               >
                 {{ sanitizedContent }}
               </div>
+              <EmailFrame
+                v-else-if="!isOutgoing && sanitizedContent"
+                :html="sanitizedContent"
+                :rewrite-link="rewriteMessageLink"
+                :hide-quotes="!showQuotedText"
+                :dark="darkMode"
+                zoomable-images
+                class="mb-1"
+                :class="{ 'mb-3': message.attachments.length > 0 }"
+                @ready="onEmailReady"
+                @resize="measureExpandable"
+                @click="onMessageContentClick"
+              />
               <div
-                v-else-if="message.content_type !== 'text' && sanitizedContent"
+                v-else-if="sanitizedContent"
                 ref="messageContentEl"
                 @click="onMessageContentClick"
-                :class="{
-                  'email-light-canvas': !isOutgoing && convStore.current?.inbox_channel === 'email'
-                }"
               >
                 <Letter
                   :html="sanitizedContent"
@@ -186,6 +196,19 @@
             >
               {{ showQuotedText ? t('conversation.hideQuotedText') : t('conversation.showQuotedText') }}
             </div>
+
+            <!-- Safari reports no clicks from inside an email, so its images open from here. -->
+            <Button
+              v-if="emailImageCount"
+              type="button"
+              variant="ghost"
+              size="xs"
+              class="w-max text-xs text-muted-foreground"
+              @click="openInlineImages(0)"
+            >
+              <ImageIcon aria-hidden="true" />
+              {{ t('globals.terms.image', emailImageCount) }}
+            </Button>
 
             <!-- Attachments -->
             <BubbleAttachmentPreview :attachments="nonInlineAttachments" />
@@ -285,7 +308,7 @@
 <script setup>
 const AUTHOR_LINK_CLASS = 'cursor-pointer text-muted-foreground text-sm font-medium hover:underline hover:text-foreground transition-colors duration-200'
 
-import { computed, ref, onMounted, nextTick, watch } from 'vue'
+import { computed, ref, shallowRef, onMounted, nextTick, watch } from 'vue'
 import { useConversationStore } from '@main/stores/conversation'
 import { useUserStore } from '@main/stores/user'
 import { useI18n } from 'vue-i18n'
@@ -296,6 +319,7 @@ import {
   Check,
   CheckCheck,
   CircleAlert,
+  Image as ImageIcon,
   Maximize2,
   Trash2,
   MoreHorizontal
@@ -325,6 +349,7 @@ import { Letter } from 'vue-letter'
 import { allowedCssProperties } from 'lettersanitizer'
 import InstagramIcon from '@main/components/icons/InstagramIcon.vue'
 import ImageLightbox from '@/components/ImageLightbox.vue'
+import EmailFrame from '@shared-ui/components/EmailFrame.vue'
 import BubbleAttachmentPreview from '@main/features/conversation/message/attachment/BubbleAttachmentPreview.vue'
 import MessageEnvelope from './MessageEnvelope.vue'
 import CSATResponseDisplay from './CSATResponseDisplay.vue'
@@ -332,6 +357,7 @@ import api from '@main/api'
 import { containsQuoteMarkers } from '@shared-ui/utils/quotedContent.js'
 import { getMessageDeliveryStatus } from './messageDeliveryStatus.js'
 import { delayedLoading } from '@main/utils/delayed-loading'
+import { fixUnreadableText } from '@main/utils/email-text-contrast'
 
 const extendedCssProperties = [...allowedCssProperties, 'transform', 'transform-origin']
 // The sanitizer has no strikethrough tag, so these are rewritten to a styled span it keeps.
@@ -372,6 +398,10 @@ const props = defineProps({
     default: false
   },
   groupWithNext: {
+    type: Boolean,
+    default: false
+  },
+  darkMode: {
     type: Boolean,
     default: false
   }
@@ -504,6 +534,9 @@ const toggleQuote = () => {
 // Enumerate from rendered DOM (not HTML source) to inherit vue-letter's
 // sanitization and dodge regex parsing of attributes containing '>'.
 const messageContentEl = ref(null)
+const emailRoot = shallowRef(null)
+const emailImageCount = ref(0)
+const contentRoot = computed(() => emailRoot.value ?? messageContentEl.value)
 const inlineLightboxOpen = ref(false)
 const inlineLightboxIndex = ref(0)
 const inlineImages = ref([])
@@ -511,7 +544,7 @@ const inlineImages = ref([])
 // Re-walk on click instead of caching - cheaper than watching sanitizedContent
 // and always reflects what the user actually sees.
 const refreshInlineImages = () => {
-  const root = messageContentEl.value
+  const root = contentRoot.value
   if (!root) {
     inlineImages.value = []
     return
@@ -524,19 +557,44 @@ const refreshInlineImages = () => {
 const onMessageContentClick = (event) => {
   // closest('img') so clicks on <a><img></a> wrappers still resolve.
   const img = event.target?.closest?.('img')
-  if (!img || !messageContentEl.value?.contains(img)) return
+  if (!img || !contentRoot.value?.contains(img)) return
 
   // Suppress anchor navigation so the lightbox can take over.
   const wrappingAnchor = img.closest('a')
-  if (wrappingAnchor && messageContentEl.value.contains(wrappingAnchor)) {
+  if (wrappingAnchor && contentRoot.value.contains(wrappingAnchor)) {
     event.preventDefault()
   }
 
   refreshInlineImages()
   const src = img.getAttribute('src')
   const idx = inlineImages.value.findIndex((entry) => entry.url === src)
-  inlineLightboxIndex.value = idx >= 0 ? idx : 0
+  openInlineImages(idx >= 0 ? idx : 0)
+}
+
+const openInlineImages = (index) => {
+  refreshInlineImages()
+  inlineLightboxIndex.value = index
   inlineLightboxOpen.value = true
+}
+
+// Incoming emails keep their own colors. In dark mode, only text that is unreadable on its background is recolored.
+const recolorsEmailText = computed(
+  () => props.darkMode && !isOutgoing.value && convStore.current?.inbox_channel === 'email'
+)
+let restoreEmailText = () => {}
+const recolorEmailText = () => {
+  restoreEmailText()
+  restoreEmailText = () => {}
+  if (!recolorsEmailText.value) return
+  if (!emailRoot.value) return
+  restoreEmailText = fixUnreadableText(emailRoot.value)
+}
+watch(recolorsEmailText, recolorEmailText, { flush: 'post' })
+
+const onEmailReady = ({ root, canClick }) => {
+  emailRoot.value = root
+  emailImageCount.value = canClick ? 0 : root.querySelectorAll('img[src]').length
+  recolorEmailText()
 }
 
 const showEnvelope = computed(() => {

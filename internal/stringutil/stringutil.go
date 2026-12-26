@@ -7,6 +7,7 @@ import (
 	"net/mail"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -14,8 +15,11 @@ import (
 
 	"github.com/inbucket/html2text"
 	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/renderer"
 	"github.com/yuin/goldmark/renderer/html"
+	"github.com/yuin/goldmark/util"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -35,12 +39,21 @@ var (
 	// Italy, San Marino, Côte d'Ivoire and Congo keep the leading 0 in international numbers.
 	trunkZeroKeptDialCodes = map[string]bool{"39": true, "378": true, "225": true, "242": true}
 
-	// markdownRenderer escapes raw HTML in the input; single newlines render as <br>.
+	// markdownRenderer escapes raw HTML in the input and writes images as their alt text. Single newlines render as <br>.
 	markdownRenderer = goldmark.New(
 		goldmark.WithExtensions(extension.GFM),
-		goldmark.WithRendererOptions(html.WithHardWraps()),
+		goldmark.WithRendererOptions(html.WithHardWraps(), renderer.WithNodeRenderers(util.Prioritized(imageAltRenderer{}, 100 /** priority **/))),
 	)
 )
+
+// imageAltRenderer writes only the alt text of an image, because loading an image URL written by a model can send customer data to another server.
+type imageAltRenderer struct{}
+
+func (imageAltRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
+	reg.Register(ast.KindImage, func(util.BufWriter, []byte, ast.Node, bool) (ast.WalkStatus, error) {
+		return ast.WalkContinue, nil
+	})
+}
 
 // NormalizeWhatsAppPhone strips formatting to the bare digit string Meta uses as the wa_id.
 func NormalizeWhatsAppPhone(s string) string {
@@ -108,11 +121,21 @@ func TruncateRunes(s string, limit int) string {
 	if limit <= 0 {
 		return ""
 	}
-	runes := []rune(s)
-	if len(runes) <= limit {
+	if len(s) <= limit {
 		return s
 	}
-	return string(runes[:limit])
+	for i := range s {
+		if limit == 0 {
+			prefix := s[:i]
+			if !utf8.ValidString(prefix) {
+				return string([]rune(prefix))
+			}
+			// Avoid retaining the original string's backing storage.
+			return strings.Clone(prefix)
+		}
+		limit--
+	}
+	return s
 }
 
 // GenerateSlug generates a URL-friendly slug from a title; a script with no ASCII form falls back to a random slug.
@@ -316,6 +339,60 @@ func DedupAndExcludeString(list []string, exclude string) []string {
 	return cleaned
 }
 
+// DedupAndExcludePlusVariants keeps valid addresses once, matching exclusions across case and conversation tags.
+func DedupAndExcludePlusVariants(list []string, excludeAddresses ...string) []string {
+	seen := make(map[string]struct{}, len(excludeAddresses))
+	for _, value := range excludeAddresses {
+		if address, err := ExtractEmail(value); err == nil {
+			seen[recipientAddressKey(address)] = struct{}{}
+		}
+	}
+
+	var cleaned []string
+	for _, value := range list {
+		address, err := ExtractEmail(value)
+		if err != nil {
+			continue
+		}
+		key := recipientAddressKey(address)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		cleaned = append(cleaned, address)
+	}
+	return cleaned
+}
+
+// ComputeRecipients uses the sender of incoming mail or the To of outgoing mail, carrying the remaining recipients in CC.
+func ComputeRecipients(from, to, cc []string, contactEmail string, lastMessageIncoming bool, inboxAddresses ...string) (finalTo, finalCC []string) {
+	finalTo = to
+	finalCC = cc
+	if lastMessageIncoming {
+		finalTo = from
+		finalCC = append(slices.Clone(cc), to...)
+	}
+	finalTo = DedupAndExcludePlusVariants(finalTo, inboxAddresses...)
+	contact := DedupAndExcludePlusVariants([]string{contactEmail}, inboxAddresses...)
+	if len(finalTo) == 0 {
+		finalTo = contact
+	}
+	finalCC = DedupAndExcludePlusVariants(finalCC, append(slices.Clone(inboxAddresses), finalTo...)...)
+
+	if len(contact) > 0 {
+		key := recipientAddressKey(contact[0])
+		matchesContact := func(address string) bool { return recipientAddressKey(address) == key }
+		if !slices.ContainsFunc(finalTo, matchesContact) && !slices.ContainsFunc(finalCC, matchesContact) {
+			if lastMessageIncoming {
+				finalCC = append(finalCC, contact[0])
+			} else {
+				finalTo = append(finalTo, contact[0])
+			}
+		}
+	}
+	return finalTo, finalCC
+}
+
 // ExtractConvUUID extracts the conversation UUID from a plus-addressed email.
 // e.g., support+conv-abc12345-1234-4123-1234-123456789abc@domain.com -> abc12345-1234-4123-1234-123456789abc
 // Returns empty string if no valid UUIDv4 found.
@@ -375,8 +452,12 @@ func CapitalizeFirst(s string) string {
 	return string(unicode.ToUpper(r)) + s[size:]
 }
 
-func htmlToText(html string, opts html2text.Options) string {
-	out, err := html2text.FromString(html, opts)
+func htmlToText(content string, opts html2text.Options) string {
+	doc, err := parseHTML(content)
+	if err != nil {
+		return ""
+	}
+	out, err := html2text.FromHTMLNode(doc, opts)
 	if err != nil {
 		return ""
 	}
@@ -392,4 +473,8 @@ func foldAccents(s string) string {
 		b.WriteRune(r)
 	}
 	return norm.NFC.String(b.String())
+}
+
+func recipientAddressKey(address string) string {
+	return strings.ToLower(RemoveConvPlusAddress(address))
 }
