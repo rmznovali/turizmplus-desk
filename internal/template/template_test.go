@@ -222,6 +222,53 @@ func TestRenderString(t *testing.T) {
 	})
 }
 
+func TestUseTurkishEmails(t *testing.T) {
+	db := testutil.NewDB(t, "turkish_emails")
+	lo := logf.New(logf.Opts{})
+	layout := template.Must(template.New("base").Parse(`{{ define "header" }}<html>{{ end }}{{ define "footer" }}</html>{{ end }}`))
+	funcs := template.FuncMap{"RootURL": func() string { return "https://support.example.com" }}
+	m, err := New(&lo, db, nil /** webTpls **/, layout, funcs, testutil.NewI18n(t), "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := m.getByName(TmplConversationAssigned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited.Body = "<p>Our own text</p>"
+	if _, err := m.Update(edited.ID, edited); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.UseTurkishEmails(); err != nil {
+		t.Fatal(err)
+	}
+
+	data := m.BuildConversationData(cmodels.Conversation{ReferenceNumber: "42"}, umodels.User{FirstName: "Ayşe"}, umodels.User{FirstName: "Can"})
+	data["Message"] = map[string]any{"Content": "Selam", "UUID": "message-a"}
+	data["MentionedBy"] = map[string]any{"FullName": "Can"}
+	data["SLA"] = map[string]any{"Metric": "İlk yanıt", "DueIn": "10 dakika", "OverdueBy": "10 dakika"}
+	data["CSATLink"] = "https://support.example.com/csat/a"
+	all, err := m.GetAll(TypeEmailNotification)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, email := range all {
+		body, subject, err := m.RenderStoredEmailTemplate(email.Name, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if email.Name == TmplConversationAssigned {
+			if body != "<html><p>Our own text</p></html>" || subject != "New conversation assigned to you" {
+				t.Errorf("edited email changed: %q %q", subject, body)
+			}
+			continue
+		}
+		if !strings.Contains(body, "görüşme") || !strings.Contains(body, "#42") && !strings.Contains(body, "42<br>") {
+			t.Errorf("%s is not in Turkish: %q %q", email.Name, subject, body)
+		}
+	}
+}
+
 func TestStoredEmailSubjectAndBody(t *testing.T) {
 	db := testutil.NewDB(t, "stored_email_subject_body")
 	lo := logf.New(logf.Opts{})

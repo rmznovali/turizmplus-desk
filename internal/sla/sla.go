@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -51,10 +52,10 @@ const (
 	deadlineRecomputeBatchSize = 500
 )
 
-var metricLabels = map[string]string{
-	MetricFirstResponse: "First response",
-	MetricResolution:    "Resolution",
-	MetricNextResponse:  "Next response",
+var metricLabelKeys = map[string]string{
+	MetricFirstResponse: "notification.slaMetric.firstResponse",
+	MetricResolution:    "notification.slaMetric.resolution",
+	MetricNextResponse:  "notification.slaMetric.nextResponse",
 }
 
 var metricNotificationTypes = map[string]struct{ warning, breach nmodels.NotificationType }{
@@ -721,11 +722,10 @@ func (m *Manager) SendNotification(scheduledNotification models.ScheduledSLANoti
 		// Set the dueIn and overdueBy values based on the metric.
 		// These are relative to the current time as setting exact time would require agent's timezone.
 		getFriendlyDuration := func(target time.Time) string {
-			d := time.Until(target)
-			if d < 0 {
-				return stringutil.FormatDuration(-d, false)
-			}
-			return stringutil.FormatDuration(d, false)
+			return strings.NewReplacer(
+				"hours", m.i18n.T("notification.slaDuration.hours"),
+				"minutes", m.i18n.T("notification.slaDuration.minutes"),
+			).Replace(stringutil.FormatDuration(time.Until(target).Abs(), false))
 		}
 
 		switch scheduledNotification.Metric {
@@ -745,8 +745,8 @@ func (m *Manager) SendNotification(scheduledNotification models.ScheduledSLANoti
 
 		// Set the metric label.
 		var metricLabel string
-		if label, ok := metricLabels[scheduledNotification.Metric]; ok {
-			metricLabel = label
+		if key, ok := metricLabelKeys[scheduledNotification.Metric]; ok {
+			metricLabel = m.i18n.T(key)
 		}
 
 		recipient := nmodels.Recipient{UserID: recipientID}
@@ -769,7 +769,7 @@ func (m *Manager) SendNotification(scheduledNotification models.ScheduledSLANoti
 		}
 
 		notificationTitle := m.i18n.Ts("notification.slaAlert",
-			"type", scheduledNotification.NotificationType,
+			"type", m.i18n.T("notification.slaType."+scheduledNotification.NotificationType),
 			"metric", metricLabel,
 			"referenceNumber", alert.ReferenceNumber)
 

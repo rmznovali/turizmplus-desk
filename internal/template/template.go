@@ -23,7 +23,9 @@ import (
 
 var (
 	//go:embed queries.sql
-	efs                   embed.FS
+	efs embed.FS
+	//go:embed turkish_emails.sql
+	turkishEmailsSQL      string
 	ErrTemplateNotFound   = errors.New("template not found")
 	TypeEmailOutgoing     = "email_outgoing"
 	TypeEmailNotification = "email_notification"
@@ -37,6 +39,7 @@ type Manager struct {
 	webTpls          *template.Template
 	funcMap          template.FuncMap
 	location         *time.Location
+	db               *sqlx.DB
 	q                queries
 	lo               *logf.Logger
 	i18n             *i18n.I18n
@@ -60,7 +63,7 @@ func New(lo *logf.Logger, db *sqlx.DB, webTpls *template.Template, tpls *templat
 	if err := dbutil.ScanSQLFile("queries.sql", &q, db, efs); err != nil {
 		return nil, err
 	}
-	m := &Manager{q: q, lo: lo, i18n: i18n}
+	m := &Manager{db: db, q: q, lo: lo, i18n: i18n}
 	if err := m.Reload(webTpls, tpls, funcMap, timezone); err != nil {
 		return nil, err
 	}
@@ -84,6 +87,15 @@ func (m *Manager) Update(id int, t models.Template) (models.Template, error) {
 		return models.Template{}, envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
 	}
 	return result, nil
+}
+
+// UseTurkishEmails switches the built-in emails to Turkish. Emails an admin has edited stay as they are.
+func (m *Manager) UseTurkishEmails() error {
+	if _, err := m.db.Exec(turkishEmailsSQL); err != nil {
+		m.lo.Error("error switching built-in emails to Turkish", "error", err)
+		return envelope.NewError(envelope.GeneralError, m.i18n.T("globals.messages.somethingWentWrong"), nil)
+	}
+	return nil
 }
 
 // Create creates a template.

@@ -2,7 +2,8 @@
 
 Open items from the rename to TurizmPlus Desk (2026-11-21).
 
-- **Turkish, what is still English (2026-12-27):** history lines written before the switch to Turkish (each line is saved as text), status names an admin typed, and the notification emails (assigned, new reply, mentioned, SLA, and the survey email guests get), whose texts are edited in Admin → Templates.
+- **Turkish, what is still English (2026-12-27):** history lines written before the switch to Turkish (each line is saved as text), status names an admin typed, and the names of the emails in Admin → Templates (the code finds them by name).
+- **Ready-made emails turn Turkish once:** picking Türkçe in Admin → General rewrites the ones nobody edited (`internal/template/turkish_emails.sql`). Switching back to another language leaves them Turkish.
 - **Restart after changing the language:** the pages change at once, but server texts (activity log, notifications, history lines inside a chat) keep the old language until the Desk restarts.
 - **New texts after a Libredesk update:** keys missing from `i18n/tr-TR.json` show in English. Compare it with `i18n/en-US.json` after each upstream merge.
 - **Push contact email:** `internal/notification/push.go` still sends `support@libredesk.io` as the web-push contact. Set it to a TurizmPlus address.

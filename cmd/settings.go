@@ -100,6 +100,12 @@ func handleUpdateGeneralSettings(r *fastglue.Request) error {
 	}
 	app.Unlock()
 
+	if oldLang != newLang && newLang == "tr-TR" {
+		if err := app.tmpl.UseTurkishEmails(); err != nil {
+			return sendErrorEnvelope(r, err)
+		}
+	}
+
 	if err := reloadTemplates(app); err != nil {
 		app.lo.Error("error reloading templates", "error", err)
 		return sendErrorEnvelope(r, envelope.NewError(envelope.GeneralError, app.i18n.T("globals.messages.somethingWentWrong"), nil))
