@@ -1,5 +1,7 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
+import { setDefaultOptions } from 'date-fns'
+import { tr } from 'date-fns/locale/tr'
 import { initI18n } from './i18n'
 import { useAppSettingsStore } from './stores/appSettings'
 import router from './router'
@@ -21,6 +23,7 @@ async function initApp () {
   const emitter = mitt()
   const lang = config['app.lang'] || 'en-US'
   const langMessages = await api.getLanguage(lang)
+  if (lang === 'tr-TR') setDefaultOptions({ locale: tr })
 
   // Set favicon.
   if (config['app.favicon_url'])

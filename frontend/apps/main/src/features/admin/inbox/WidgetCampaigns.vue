@@ -417,11 +417,11 @@ onMounted(async () => {
         <CollapsibleContent class="space-y-4">
           <div class="flex flex-wrap gap-3 items-end">
             <div class="space-y-2">
-              <Label for="campaign-stats-from">{{ t('globals.terms.from') }}</Label>
+              <Label for="campaign-stats-from">{{ t('globals.terms.fromDate') }}</Label>
               <Input id="campaign-stats-from" v-model="from" type="date" />
             </div>
             <div class="space-y-2">
-              <Label for="campaign-stats-to">{{ t('globals.terms.to') }}</Label>
+              <Label for="campaign-stats-to">{{ t('globals.terms.toDate') }}</Label>
               <Input id="campaign-stats-to" v-model="to" type="date" />
             </div>
             <Button type="button" variant="outline" @click="refreshStats">

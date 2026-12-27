@@ -27,6 +27,8 @@ import { hexToHSL, getContrastingHSL } from '@shared-ui/utils/color.js'
 import MainLayout from '@widget/layouts/MainLayout.vue'
 import { useHelpStore } from '@widget/store/help.js'
 import { useI18n } from 'vue-i18n'
+import { setDefaultOptions } from 'date-fns'
+import { tr } from 'date-fns/locale/tr'
 import { useProactiveStore } from '@widget/store/proactive.js'
 import { useReplyPreviews } from '@widget/composables/useReplyPreviews.js'
 import { resolveLanguage } from '@widget/utils/language.js'
@@ -38,6 +40,11 @@ const switchingContact = ref(false)
 const help = useHelpStore()
 const proactive = useProactiveStore()
 const { locale, setLocaleMessage } = useI18n()
+watch(
+  locale,
+  (lang) => setDefaultOptions({ locale: lang === 'tr-TR' ? tr : undefined }),
+  { immediate: true, flush: 'sync' }
+)
 useReplyPreviews()
 
 // Register stores for the global 401 response interceptor.

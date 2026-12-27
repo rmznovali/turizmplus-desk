@@ -54,7 +54,7 @@
         <FormItem>
           <div class="space-y-4">
             <div
-              v-for="day in WEEKDAYS"
+              v-for="(day, index) in WEEKDAYS"
               :key="day"
               class="business-hours-row grid items-center gap-2"
             >
@@ -64,13 +64,15 @@
                   :checked="!!selectedDays[day]"
                   @update:checked="handleDayToggle(day, $event)"
                 />
-                <Label :id="`${day}-label`" :for="day" class="font-medium">{{ day }}</Label>
+                <Label :id="`${day}-label`" :for="day" class="font-medium">{{
+                  format(new Date(2024, 0, index + 1), 'EEEE')
+                }}</Label>
               </div>
               <div
                 class="grid min-w-0 max-w-56 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2"
               >
                 <div class="min-w-0">
-                  <span :id="`${day}-from`" class="sr-only">{{ t('globals.terms.from') }}</span>
+                  <span :id="`${day}-from`" class="sr-only">{{ t('globals.terms.fromDate') }}</span>
                   <TimeField
                     class="min-w-0"
                     :aria-labelledby="`${day}-label ${day}-from`"
@@ -80,7 +82,7 @@
                   />
                 </div>
                 <span :id="`${day}-to`" class="text-muted-foreground">{{
-                  t('globals.terms.to')
+                  t('globals.terms.toDate')
                 }}</span>
                 <div class="min-w-0">
                   <TimeField

@@ -2,7 +2,9 @@
 
 Open items from the rename to TurizmPlus Desk (2026-11-21).
 
-- **Turkish translation:** there is no `i18n/tr-TR.json` yet. Staff see English.
+- **Turkish, what is still English (2026-12-27):** `i18n/tr-TR.json` covers every text in the language file. These come from the code or the database, so they stay English in every language: status and priority names ("Open", "Resolved"), short times ("now", "3h", "2d"), history lines inside a chat ("marked the conversation as ..."), the welcome and reset-password emails, and the "Remove action" / "Remove attachment" tooltips.
+- **Restart after changing the language:** the pages change at once, but server texts (activity log, notifications) keep the old language until the Desk restarts.
+- **New texts after a Libredesk update:** keys missing from `i18n/tr-TR.json` show in English. Compare it with `i18n/en-US.json` after each upstream merge.
 - **Push contact email:** `internal/notification/push.go` still sends `support@libredesk.io` as the web-push contact. Set it to a TurizmPlus address.
 - **Update checker:** `cmd/updates.go` checks `updates.libredesk.io`, so admins see upstream Libredesk releases. Keep (it tells us when to pull upstream) or turn off.
 - **Internal names kept on purpose:** the Go module path, the `libredesk` binary, `LIBREDESK_*` env vars, `X-Libredesk-*` headers, `window.Libredesk` widget API, cookie and Redis key names. Guests and staff never see them, and keeping them makes `git merge upstream/main` cheap.
