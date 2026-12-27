@@ -999,6 +999,7 @@ func emailTemplateManager(t *testing.T) *Manager {
 		"RootURL":  func() string { return "https://support.example.com" },
 		"SiteName": func() string { return "Support" },
 		"LogoURL":  func() string { return "" },
+		"L":        func() any { return testutil.NewI18n(t) },
 	}
 	layout, err := template.New("emails").Option("missingkey=error").Funcs(funcs).ParseFiles(
 		"../../static/email-templates/base.html", "../../static/email-templates/welcome.html", "../../static/email-templates/reset-password.html")

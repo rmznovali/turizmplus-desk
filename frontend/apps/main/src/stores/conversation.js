@@ -13,6 +13,7 @@ import { playNotificationSound } from '@shared-ui/composables/useNotificationSou
 import MessageCache from '@main/utils/conversation-message-cache'
 import { getI18n } from '@main/i18n'
 import { CONVERSATION_LIST_TYPE, CONVERSATION_DEFAULT_STATUSES, TAG_ACTION } from '@/constants/conversation'
+import { translateDefaultName } from '@main/utils/default-names'
 import { useThrottleFn, useStorage } from '@vueuse/core'
 import { useUserStore } from '@/stores/user'
 import { useUsersStore } from '@/stores/users'
@@ -108,17 +109,11 @@ export const useConversationStore = defineStore('conversation', () => {
     }
   }
 
-  const priorityOptions = computed(() => {
-    return priorities.value.map(p => ({ label: p.name, value: p.id }))
-  })
-  const statusOptions = computed(() => {
-    return statuses.value.map(s => ({ label: s.name, value: s.id }))
-  })
+  const toOption = ({ id, name }) => ({ label: translateDefaultName(getI18n().global.t, name), name, value: id })
+  const priorityOptions = computed(() => priorities.value.map(toOption))
+  const statusOptions = computed(() => statuses.value.map(toOption))
   const statusOptionsNoSnooze = computed(() =>
-    statuses.value.filter(s => s.name !== CONVERSATION_DEFAULT_STATUSES.SNOOZED).map(s => ({
-      label: s.name,
-      value: s.id
-    }))
+    statuses.value.filter(s => s.name !== CONVERSATION_DEFAULT_STATUSES.SNOOZED).map(toOption)
   )
 
   let lastClickedUUID = null

@@ -414,10 +414,11 @@ const selectTeam = (team) => {
   handleAssignedTeamChange(team.value)
 }
 
-const selectPriority = (priority) => {
-  conversationStore.current.priority = priority.label
-  conversationStore.current.priority_id = priority.value
-  handlePriorityChange(priority.label)
+const selectPriority = ({ value }) => {
+  const { name } = priorityOptions.value.find((priority) => priority.value === value)
+  conversationStore.current.priority = name
+  conversationStore.current.priority_id = value
+  handlePriorityChange(name)
 }
 
 const updateContactCustomAttributes = async (changes) => {

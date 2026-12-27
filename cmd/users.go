@@ -479,7 +479,7 @@ func handleResetPassword(r *fastglue.Request) error {
 
 	if err := app.notifier.Send(notifier.Message{
 		RecipientEmails: []string{agent.Email.String},
-		Subject:         "Reset Password",
+		Subject:         app.i18n.T("email.resetPassword.title"),
 		Content:         content,
 		Provider:        notifier.ProviderEmail,
 	}); err != nil {

@@ -48,7 +48,7 @@
               <span
                 class="rounded-md bg-primary px-2.5 py-1 text-xs lg:text-sm font-medium text-primary-foreground"
               >
-                {{ conversationStore.current?.status }}
+                {{ translateDefaultName(t, conversationStore.current?.status) }}
               </span>
             </div>
           </DropdownMenuTrigger>
@@ -56,7 +56,7 @@
             <DropdownMenuItem
               v-for="status in conversationStore.statusOptions"
               :key="status.value"
-              @click="handleUpdateStatus(status.label)"
+              @click="handleUpdateStatus(status.name)"
             >
               {{ status.label }}
             </DropdownMenuItem>
@@ -144,6 +144,7 @@ import { useI18n } from 'vue-i18n'
 import { handleHTTPError } from '@shared-ui/utils/http.js'
 import { downloadBlobResponse, parseBlobError } from '@shared-ui/utils/file'
 import { printTranscript } from '@main/features/conversation/print-transcript'
+import { translateDefaultName } from '@main/utils/default-names'
 import api from '@main/api'
 import { permissions as perms } from '@main/constants/permissions.js'
 defineProps({ detailsOpen: { type: Boolean, default: false } })

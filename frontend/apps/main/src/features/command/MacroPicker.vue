@@ -74,6 +74,7 @@ const MACRO_VALUE_PREFIX = 'macro.'
 const CONTENT_PREVIEW_DELAY = 150
 
 import { computed, ref, watch, onUnmounted } from 'vue'
+import { translateDefaultName } from '@main/utils/default-names'
 import { useI18n } from 'vue-i18n'
 import { useDebounceFn } from '@vueuse/core'
 import { Letter } from 'vue-letter'
@@ -162,7 +163,10 @@ const ACTION_LABEL_KEYS = {
 }
 
 const actionLabel = (action) => {
-  const values = action.display_value.length > 0 ? action.display_value : action.value
+  let values = action.display_value.length > 0 ? action.display_value : action.value
+  if (action.type === 'set_status' || action.type === 'set_priority') {
+    values = values.map((name) => translateDefaultName(t, name))
+  }
   return `${t(ACTION_LABEL_KEYS[action.type])}: ${values.join(', ')}`
 }
 

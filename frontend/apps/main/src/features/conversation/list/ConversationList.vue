@@ -17,7 +17,7 @@
           <Button type="button" variant="ghost" size="sm" :class="FILTER_TRIGGER_CLASS">
             <div class="min-w-0 truncate">
               <span class="mr-1 tabular-nums">{{ conversationStore.conversations.total }}</span>
-              <span>{{ conversationStore.getListStatus }}</span>
+              <span>{{ translateDefaultName(t, conversationStore.getListStatus) }}</span>
             </div>
             <ChevronDown class="size-3.5 shrink-0 opacity-50" aria-hidden="true" />
           </Button>
@@ -168,6 +168,7 @@ import { SidebarTrigger } from '@shared-ui/components/ui/sidebar'
 import { useConversationStore } from '@/stores/conversation'
 import { useTeamStore } from '@/stores/team'
 import { useBulkActionPermissions } from '@/composables/useBulkActionPermissions'
+import { translateDefaultName } from '@main/utils/default-names'
 import EmptyList from '@/features/conversation/list/ConversationEmptyList.vue'
 import ConversationBulkActionToolbar from '@/features/conversation/list/ConversationBulkActionToolbar.vue'
 import ConversationListItem from '@/features/conversation/list/ConversationListItem.vue'
@@ -200,7 +201,7 @@ const title = computed(() => {
 })
 
 const handleStatusChange = (status) => {
-  conversationStore.setListStatus(status.label)
+  conversationStore.setListStatus(status.name)
 }
 
 const handleSortChange = (order) => {

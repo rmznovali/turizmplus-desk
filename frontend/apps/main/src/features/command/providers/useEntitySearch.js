@@ -1,7 +1,9 @@
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import { Contact, MessageSquare } from 'lucide-vue-next'
 import { useUserStore } from '@main/stores/user'
 import { permissions as perms } from '@main/constants/permissions'
+import { translateDefaultName } from '@main/utils/default-names'
 import api from '@main/api'
 import { SECTIONS } from '../sections'
 
@@ -14,6 +16,7 @@ const contactLabel = (contact) =>
 
 // Root-level searches that turn typed text into matching records, alongside the static commands.
 export function useEntitySearch() {
+  const { t } = useI18n()
   const router = useRouter()
   const userStore = useUserStore()
 
@@ -35,7 +38,7 @@ export function useEntitySearch() {
     return (response.data.data?.results || []).map((conversation) => ({
       id: `search.conversation.${conversation.uuid}`,
       label: conversation.subject || `#${conversation.reference_number}`,
-      hint: `#${conversation.reference_number} · ${conversation.status}`,
+      hint: `#${conversation.reference_number} · ${translateDefaultName(t, conversation.status)}`,
       section: SECTIONS.CONVERSATION_RESULTS,
       icon: MessageSquare,
       run: () =>

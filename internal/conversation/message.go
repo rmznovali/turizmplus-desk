@@ -1049,36 +1049,48 @@ func (m *Manager) getConversationUUIDFromMessageUUID(uuid string) (string, error
 
 // getMessageActivityContent generates activity content based on the activity type.
 func (m *Manager) getMessageActivityContent(activityType, newValue, actorName string) (string, error) {
-	var content = ""
+	var key string
 	switch activityType {
 	case models.ActivityAssignedUserChange:
-		content = fmt.Sprintf("Assigned to %s by %s", newValue, actorName)
+		key = "conversation.activity.assignedToAgent"
 	case models.ActivityAssignedTeamChange:
-		content = fmt.Sprintf("Assigned to %s team by %s", newValue, actorName)
+		key = "conversation.activity.assignedToTeam"
 	case models.ActivityAssigneeUserRemoved:
-		content = fmt.Sprintf("%s removed %s as assignee", actorName, newValue)
+		key = "conversation.activity.assigneeRemoved"
 	case models.ActivitySelfAssign:
-		content = fmt.Sprintf("%s self-assigned this conversation", actorName)
+		key = "conversation.activity.selfAssigned"
 	case models.ActivitySelfUnassign:
-		content = fmt.Sprintf("%s unassigned themselves", actorName)
+		key = "conversation.activity.selfUnassigned"
 	case models.ActivityPriorityChange:
-		content = fmt.Sprintf("%s set priority to %s", actorName, newValue)
+		key = "conversation.activity.priorityChanged"
+		newValue = m.translateDefaultName(newValue)
 	case models.ActivityStatusChange:
-		content = fmt.Sprintf("%s marked the conversation as %s", actorName, newValue)
+		key = "conversation.activity.statusChanged"
+		newValue = m.translateDefaultName(newValue)
 	case models.ActivityTagAdded:
-		content = fmt.Sprintf("%s added tag %s", actorName, newValue)
+		key = "conversation.activity.tagAdded"
 	case models.ActivityTagRemoved:
-		content = fmt.Sprintf("%s removed tag %s", actorName, newValue)
+		key = "conversation.activity.tagRemoved"
 	case models.ActivitySLASet:
-		content = fmt.Sprintf("%s set %s SLA policy", actorName, newValue)
+		key = "conversation.activity.slaSet"
 	case models.ActivityParticipantAdded:
-		content = fmt.Sprintf("%s joined the conversation", newValue)
+		key = "conversation.activity.participantAdded"
 	case models.ActivityCSATNotSent:
-		content = m.i18n.T("conversation.whatsapp.csatNotSent")
+		key = "conversation.whatsapp.csatNotSent"
 	default:
 		return "", fmt.Errorf("invalid activity type %s", activityType)
 	}
-	return content, nil
+	// Full names end in a space when there is no last name.
+	return strings.NewReplacer("{actor}", strings.TrimSpace(actorName), "{value}", strings.TrimSpace(newValue)).Replace(m.i18n.T(key)), nil
+}
+
+// translateDefaultName translates the built-in status and priority names, which are stored in English.
+func (m *Manager) translateDefaultName(name string) string {
+	switch name {
+	case "Open", "Snoozed", "Resolved", "Closed", "Low", "Medium", "High":
+		return m.i18n.T("globals.terms." + strings.ToLower(name))
+	}
+	return name
 }
 
 // ProcessIncomingMessage handles the insertion of an incoming message and

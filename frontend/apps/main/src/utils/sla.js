@@ -1,5 +1,5 @@
 import { differenceInMinutes } from 'date-fns'
-import { getRelativeTime } from '@shared-ui/utils/datetime'
+import { getRelativeTime, timeUnits } from '@shared-ui/utils/datetime'
 
 /**
  * Calculates the SLA (Service Level Agreement) status based on the due date.
@@ -16,6 +16,8 @@ export function calculateSla (dueAt, actualAt) {
     // Difference in minutes will be negative if overdue, positive if remaining.
     const diffInMinutes = differenceInMinutes(dueTime, compareTime)
 
+    const units = timeUnits()
+
     // No actual at and diffInMinutes is positive; there is still time remaining.
     if (!actualAt && diffInMinutes >= 0) {
         if (diffInMinutes >= 2880) {
@@ -26,7 +28,7 @@ export function calculateSla (dueAt, actualAt) {
         }
         return {
             status: 'remaining',
-            value: diffInMinutes < 60 ? `${diffInMinutes}m` : `${Math.floor(diffInMinutes / 60)}h`
+            value: diffInMinutes < 60 ? `${diffInMinutes}${units.m}` : `${Math.floor(diffInMinutes / 60)}${units.h}`
         }
     }
 
@@ -44,6 +46,6 @@ export function calculateSla (dueAt, actualAt) {
     }
     return {
         status,
-        value: overdueMins < 60 ? `${overdueMins}m` : `${Math.floor(overdueMins / 60)}h`
+        value: overdueMins < 60 ? `${overdueMins}${units.m}` : `${Math.floor(overdueMins / 60)}${units.h}`
     }
 }

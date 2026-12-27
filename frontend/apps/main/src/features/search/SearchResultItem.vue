@@ -46,10 +46,10 @@
       <div
         class="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-muted-foreground"
       >
-        <Badge v-if="status" variant="outline" class="font-normal">{{ status }}</Badge>
+        <Badge v-if="status" variant="outline" class="font-normal">{{ translateDefaultName(t, status) }}</Badge>
         <span v-if="item.priority" class="inline-flex items-center gap-1">
           <PriorityMarker :priority="item.priority" />
-          {{ item.priority }}
+          {{ translateDefaultName(t, item.priority) }}
         </span>
         <span class="tabular-nums">#{{ referenceNumber }}</span>
         <span v-if="item.inbox_name" class="inline-flex items-center gap-1.5 min-w-0">
@@ -93,6 +93,7 @@ import { Badge } from '@shared-ui/components/ui/badge'
 import { getRelativeTime } from '@shared-ui/utils/datetime.js'
 import PriorityMarker from '@main/features/conversation/PriorityMarker.vue'
 import { CHANNEL_ICONS } from '@main/constants/channelIcons.js'
+import { translateDefaultName } from '@main/utils/default-names'
 import HighlightedText from './HighlightedText.vue'
 
 const METADATA_ICON_CLASS = 'w-3.5 h-3.5 shrink-0'

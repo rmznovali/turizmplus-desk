@@ -28,7 +28,7 @@
           type="button"
           @click.prevent="onRemove(action)"
           class="p-2 text-muted-foreground hover:text-destructive focus:outline-none rounded-md transition-colors duration-150"
-          title="Remove action"
+          :title="t('globals.terms.remove')"
         >
           <X size="14" />
         </button>
@@ -40,6 +40,7 @@
 <script setup>
 import { X, Users, User, MessageSquare, Tags, Flag } from 'lucide-vue-next'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@shared-ui/components/ui/tooltip'
+import { translateDefaultName } from '@main/utils/default-names'
 import { useI18n } from 'vue-i18n'
 
 defineProps({
@@ -66,10 +67,10 @@ const getIcon = (type) =>
   })[type]
 
 const getDisplayValue = (action) => {
-  if (action.display_value?.length) {
-    return action.display_value.join(', ')
-  }
-  return action.value.join(', ')
+  const values = action.display_value?.length ? action.display_value : action.value
+  return ['set_status', 'set_priority'].includes(action.type)
+    ? values.map((name) => translateDefaultName(t, name)).join(', ')
+    : values.join(', ')
 }
 
 const getTooltip = (action) => {
